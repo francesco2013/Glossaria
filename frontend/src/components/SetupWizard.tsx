@@ -56,7 +56,7 @@ function errorText(error: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
-const STRATA_COLD_START_HINT = 'Starting local model, this can take up to a minute...';
+const LOCAL_COLD_START_HINT = 'Starting local model, this can take up to a minute...';
 
 interface SetupWizardProps {
   providers: ProvidersState;
@@ -400,8 +400,8 @@ export function SetupWizard({
                   <Languages className="h-4 w-4 text-accent" />
                   <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-ink">1 · Choose</p>
                   <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
-                    DeepSeek, OpenRouter, xAI, Strata (local), or any OpenAI-compatible endpoint such as a local
-                    Ollama server.
+                    DeepSeek, OpenRouter, xAI, or any OpenAI-compatible endpoint such as a local Ollama, LM Studio,
+                    or vLLM server.
                   </p>
                 </div>
                 <div className="rounded-xl border border-border/80 bg-panel2/40 p-3.5">
@@ -477,9 +477,9 @@ export function SetupWizard({
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-[13px] font-semibold text-ink">{provider.name}</span>
-                            {provider.active && selected ? (
+                            {provider.active ? (
                               <span className="rounded-full border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-[0.1em] text-accent">
-                                Active
+                                Current
                               </span>
                             ) : null}
                           </div>
@@ -531,9 +531,7 @@ export function SetupWizard({
                         setTestResult(null);
                       }}
                       placeholder={
-                        selectedProvider.cold_start
-                          ? 'Enter the local Strata server URL'
-                          : 'http://localhost:11434/v1'
+                        selectedProvider.cold_start ? 'Enter the local server URL' : 'http://localhost:11434/v1'
                       }
                       spellCheck={false}
                       autoComplete="off"
@@ -594,7 +592,7 @@ export function SetupWizard({
                   {selectedProvider.cold_start && (modelsLoading || testing) ? (
                     <p className="mt-1 flex items-center gap-1.5 text-[10px] leading-relaxed text-accent">
                       <Spinner className="h-3 w-3" />
-                      {STRATA_COLD_START_HINT}
+                      {LOCAL_COLD_START_HINT}
                     </p>
                   ) : null}
                   <p className="mt-1 text-[10px] leading-relaxed text-faint">

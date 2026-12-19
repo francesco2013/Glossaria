@@ -46,13 +46,13 @@ def effective_deepseek(api_key: str | None = SECRET, model: str = "deepseek-chat
     )
 
 
-def effective_strata(
+def effective_local(
     api_key: str | None = None,
     model: str = "example-local-model",
     base_url: str = "http://192.0.2.10:8090/v1",
     env: dict[str, str] | None = None,
 ) -> EffectiveProvider:
-    preset = PRESETS["strata"]
+    preset = PRESETS["custom"]
     return EffectiveProvider(
         preset=preset,
         base_url=base_url,
@@ -87,18 +87,21 @@ def test_default_provider_state_exposes_only_masked_information(tmp_path: Path):
         "openrouter",
         "xai",
         "custom",
-        "strata",
     ]
     by_id = {provider["id"]: provider for provider in state["providers"]}
     assert by_id["deepseek"]["has_api_key"] is False
     assert by_id["deepseek"]["configured"] is False
     assert by_id["deepseek"]["api_key_masked"] is None
+    assert by_id["deepseek"]["key_env_var"] is None
     assert by_id["deepseek"]["base_url"] == "https://api.deepseek.com/v1"
     assert by_id["openrouter"]["base_url"] == "https://openrouter.ai/api/v1"
     assert by_id["xai"]["base_url"] == "https://api.x.ai/v1"
     assert by_id["custom"]["base_url"] == "http://localhost:11434/v1"
     assert by_id["custom"]["base_url_editable"] is True
     assert by_id["custom"]["api_key_required"] is False
+    assert by_id["custom"]["cold_start"] is True
+    assert by_id["custom"]["kind"] == "local"
+    assert by_id["deepseek"]["kind"] == "cloud"
     assert by_id["custom"]["configured"] is True
     # Nothing secret can appear in the public representation.
     assert SECRET not in json.dumps(state)
@@ -112,6 +115,7 @@ def test_saving_a_key_writes_a_0600_file_and_returns_only_a_mask(tmp_path: Path)
     assert info["has_api_key"] is True
     assert info["api_key_masked"] == "••••••••" + SECRET_TAIL
     assert info["key_origin"] == "config"
+    assert info["key_env_var"] is None
     assert info["configured"] is True
     assert info["model"] == "deepseek-reasoner"
     assert SECRET not in json.dumps(info)
@@ -150,9 +154,11 @@ def test_environment_keys_are_used_when_no_saved_key_exists(tmp_path: Path):
     by_id = {provider["id"]: provider for provider in store.public_state()["providers"]}
     assert by_id["deepseek"]["has_api_key"] is True
     assert by_id["deepseek"]["key_origin"] == "environment"
+    assert by_id["deepseek"]["key_env_var"] == "DEEPSEEK_API_KEY"
     assert by_id["deepseek"]["api_key_masked"] == "••••••••0001"
     assert by_id["deepseek"]["configured"] is True
     assert by_id["openrouter"]["key_origin"] == "environment"
+    assert by_id["openrouter"]["key_env_var"] == "OPENROUTER_API_KEY"
     assert by_id["xai"]["has_api_key"] is False
     assert store.get_effective("deepseek").api_key == "fake-key-00000001"
     assert store.get_effective("openrouter").api_key == "fake-key-00000002"
@@ -182,7 +188,7 @@ def test_config_key_overrides_env_and_clear_falls_back_to_env(tmp_path: Path):
     assert info2["configured"] is False
 
 
-def test_strata_preset_and_environment_defaults(tmp_path: Path):
+def test_local_provider_uses_cold_start_environment_defaults(tmp_path: Path):
     store = make_store(
         tmp_path,
         env={
@@ -192,52 +198,93 @@ def test_strata_preset_and_environment_defaults(tmp_path: Path):
         },
     )
     by_id = {provider["id"]: provider for provider in store.public_state()["providers"]}
-    strata = by_id["strata"]
+    local = by_id["custom"]
 
-    assert PRESETS["strata"].id == "strata"
-    assert strata["name"] == "Desk GPU"
-    assert strata["base_url"] == "http://192.0.2.10:8090/v1"
-    assert strata["default_base_url"] == "http://192.0.2.10:8090/v1"
-    assert strata["model"] == "example-local-model"
-    assert strata["default_model"] == "example-local-model"
-    assert "example-local-model" in strata["default_models"]
-    assert strata["api_key_required"] is False
-    assert strata["base_url_editable"] is True
-    assert strata["cold_start"] is True
-    assert strata["configured"] is True
+    assert "strata" not in by_id
+    assert PRESETS["custom"].id == "custom"
+    assert local["name"] == "Desk GPU"
+    assert local["base_url"] == "http://192.0.2.10:8090/v1"
+    assert local["default_base_url"] == "http://192.0.2.10:8090/v1"
+    assert local["model"] == "example-local-model"
+    assert local["default_model"] == "example-local-model"
+    assert "example-local-model" in local["default_models"]
+    assert local["api_key_required"] is False
+    assert local["base_url_editable"] is True
+    assert local["cold_start"] is True
+    assert local["kind"] == "local"
+    assert local["configured"] is True
 
-    effective = store.get_effective("strata")
+    effective = store.get_effective("custom")
     assert effective.base_url == "http://192.0.2.10:8090/v1"
     assert effective.model == "example-local-model"
-    assert effective.preset.id == "strata"
+    assert effective.preset.id == "custom"
 
 
-def test_strata_is_not_configured_without_url_but_accepts_a_saved_url(tmp_path: Path):
-    store = make_store(tmp_path, env={})
-    strata = {provider["id"]: provider for provider in store.public_state()["providers"]}["strata"]
-    assert strata["name"] == "Strata (local)"
-    assert strata["base_url"] == ""
-    assert strata["default_base_url"] == ""
-    assert strata["model"] == ""
-    assert strata["base_url_editable"] is True
-    assert strata["api_key_required"] is False
-    assert strata["configured"] is False
-    with pytest.raises(ProviderConfigError, match="base URL"):
-        store.active_for_request("strata", None)
-
-    saved = store.update(
-        "strata",
-        base_url="http://192.0.2.10:8090",
-        model="example-local-model",
+def test_legacy_strata_config_is_migrated_into_custom(tmp_path: Path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_provider": "strata",
+                "providers": {
+                    "strata": {
+                        "base_url": "http://192.0.2.10:8090",
+                        "model": "example-local-model",
+                    }
+                },
+                "onboarding_completed": True,
+            }
+        ),
+        encoding="utf-8",
     )
-    assert saved["base_url"] == "http://192.0.2.10:8090/v1"
-    assert saved["configured"] is True
-    effective = store.active_for_request("strata", None)
+    store = make_store(tmp_path, env={})
+    state = store.public_state()
+    by_id = {provider["id"]: provider for provider in state["providers"]}
+
+    assert state["active_provider"] == "custom"
+    assert list(by_id) == ["deepseek", "openrouter", "xai", "custom"]
+    assert by_id["custom"]["active"] is True
+    assert by_id["custom"]["base_url"] == "http://192.0.2.10:8090/v1"
+    assert by_id["custom"]["model"] == "example-local-model"
+    effective = store.active_for_request("custom", None)
     assert effective.base_url == "http://192.0.2.10:8090/v1"
     assert effective.model == "example-local-model"
 
 
-def test_strata_env_api_key_is_optional_and_masked(tmp_path: Path):
+def test_legacy_strata_entry_does_not_override_an_active_custom_provider(tmp_path: Path):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_provider": "custom",
+                "providers": {
+                    "custom": {
+                        "base_url": "http://localhost:11434",
+                        "model": "qwen2.5",
+                    },
+                    "strata": {
+                        "base_url": "http://192.0.2.10:8090",
+                        "model": "example-local-model",
+                    },
+                },
+                "onboarding_completed": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = make_store(tmp_path, env={})
+    state = store.public_state()
+    by_id = {provider["id"]: provider for provider in state["providers"]}
+
+    assert state["active_provider"] == "custom"
+    assert list(by_id) == ["deepseek", "openrouter", "xai", "custom"]
+    assert by_id["custom"]["base_url"] == "http://localhost:11434/v1"
+    assert by_id["custom"]["model"] == "qwen2.5"
+
+
+def test_local_env_api_key_is_optional_and_masked(tmp_path: Path):
     store = make_store(
         tmp_path,
         env={
@@ -246,12 +293,13 @@ def test_strata_env_api_key_is_optional_and_masked(tmp_path: Path):
             "GLOSSARIA_STRATA_API_KEY": "fake-key-00000004",
         },
     )
-    strata = {provider["id"]: provider for provider in store.public_state()["providers"]}["strata"]
-    assert strata["has_api_key"] is True
-    assert strata["key_origin"] == "environment"
-    assert strata["api_key_masked"] == "••••••••0004"
+    local = {provider["id"]: provider for provider in store.public_state()["providers"]}["custom"]
+    assert local["has_api_key"] is True
+    assert local["key_origin"] == "environment"
+    assert local["key_env_var"] == "GLOSSARIA_STRATA_API_KEY"
+    assert local["api_key_masked"] == "••••••••0004"
     assert "fake-key-00000004" not in json.dumps(store.public_state())
-    assert store.get_effective("strata").api_key == "fake-key-00000004"
+    assert store.get_effective("custom").api_key == "fake-key-00000004"
 
 
 def test_settings_persist_across_store_instances(tmp_path: Path):
@@ -537,7 +585,7 @@ def test_custom_local_endpoint_works_without_an_api_key(monkeypatch):
     assert all("authorization" not in request.headers for request in seen)
 
 
-def test_strata_sends_an_optional_bearer_key_only_when_configured(monkeypatch):
+def test_local_provider_sends_an_optional_bearer_key_only_when_configured(monkeypatch):
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -547,59 +595,59 @@ def test_strata_sends_an_optional_bearer_key_only_when_configured(monkeypatch):
         return httpx.Response(
             200,
             json={"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]},
-        )
+    )
 
     _install_transport(monkeypatch, handler)
-    keyless = effective_strata()
+    keyless = effective_local()
     assert asyncio.run(fetch_models(keyless)) == ["example-local-model"]
     assert asyncio.run(chat_completion(keyless, [{"role": "user", "content": "hi"}])) == "OK"
     assert all("authorization" not in request.headers for request in seen)
 
     seen.clear()
-    keyed = effective_strata(api_key=SECRET)
+    keyed = effective_local(api_key=SECRET)
     assert asyncio.run(fetch_models(keyed)) == ["example-local-model"]
     assert asyncio.run(chat_completion(keyed, [{"role": "user", "content": "hi"}])) == "OK"
     assert all(request.headers["authorization"] == f"Bearer {SECRET}" for request in seen)
     assert all(request.url.host == "192.0.2.10" for request in seen)
 
 
-def test_strata_cold_start_timeouts_apply_only_to_strata(monkeypatch):
+def test_local_cold_start_timeouts_apply_to_the_local_provider(monkeypatch):
     monkeypatch.delenv("GLOSSARIA_STRATA_TIMEOUT", raising=False)
-    strata_timeout = provider_module._provider_timeout(PRESETS["strata"], 20.0)
-    assert strata_timeout.connect == 20.0
-    assert strata_timeout.read == 600.0
+    local_timeout = provider_module._provider_timeout(PRESETS["custom"], 20.0)
+    assert local_timeout.connect == 20.0
+    assert local_timeout.read == 600.0
 
     deepseek_timeout = provider_module._provider_timeout(PRESETS["deepseek"], 45.0)
     assert deepseek_timeout.connect == 15.0
     assert deepseek_timeout.read == 45.0
 
-    custom_timeout = provider_module._provider_timeout(PRESETS["custom"], 20.0)
-    assert custom_timeout.connect == 15.0
-    assert custom_timeout.read == 20.0
-
     monkeypatch.setenv("GLOSSARIA_STRATA_TIMEOUT", "900")
-    overridden = provider_module._provider_timeout(PRESETS["strata"], 20.0)
+    overridden = provider_module._provider_timeout(PRESETS["custom"], 20.0)
     assert overridden.read == 900.0
     assert overridden.connect == 20.0
 
     # A per-store env mapping can override the process environment too.
     from_store = provider_module._provider_timeout(
-        PRESETS["strata"], 20.0, {"GLOSSARIA_STRATA_TIMEOUT": "720"}
+        PRESETS["custom"], 20.0, {"GLOSSARIA_STRATA_TIMEOUT": "720"}
     )
     assert from_store.read == 720.0
 
 
-def test_strata_unreachable_and_timeout_errors_are_friendly(monkeypatch):
+def test_local_cold_start_errors_are_friendly(monkeypatch):
     def refused(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("Connection refused", request=request)
 
     _install_transport(monkeypatch, refused)
     with pytest.raises(ProviderError) as excinfo:
-        asyncio.run(fetch_models(effective_strata()))
-    assert str(excinfo.value) == provider_module.STRATA_UNREACHABLE_MESSAGE
-    result = asyncio.run(probe_connection(effective_strata()))
+        asyncio.run(fetch_models(effective_local()))
+    assert str(excinfo.value) == (
+        "Custom / Local is unreachable or still starting; check that the host is awake."
+    )
+    result = asyncio.run(probe_connection(effective_local()))
     assert result["ok"] is False
-    assert result["message"] == provider_module.STRATA_UNREACHABLE_MESSAGE
+    assert result["message"] == (
+        "Custom / Local is unreachable or still starting; check that the host is awake."
+    )
 
     async def slow(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.2)
@@ -608,13 +656,16 @@ def test_strata_unreachable_and_timeout_errors_are_friendly(monkeypatch):
     _install_transport(monkeypatch, slow)
     slow_env = {"GLOSSARIA_STRATA_TIMEOUT": "0.05"}
     with pytest.raises(ProviderError) as timeout_info:
-        asyncio.run(fetch_models(effective_strata(env=slow_env)))
+        asyncio.run(fetch_models(effective_local(env=slow_env)))
     timeout_message = str(timeout_info.value)
-    assert "Local Strata server" in timeout_message
+    assert "Custom / Local did not respond in time" in timeout_message
     assert "starting" in timeout_message
-    timeout_result = asyncio.run(probe_connection(effective_strata(env=slow_env)))
+    timeout_result = asyncio.run(probe_connection(effective_local(env=slow_env)))
     assert timeout_result["ok"] is False
-    assert timeout_result["message"] == provider_module.STRATA_TIMEOUT_MESSAGE
+    assert timeout_result["message"] == (
+        "Custom / Local did not respond in time. It may still be starting; "
+        "check that the host is awake and try again."
+    )
 
 
 def test_test_connection_reports_a_missing_model_as_failed(monkeypatch):

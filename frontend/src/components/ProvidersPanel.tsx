@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
+  Cloud,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   Link2,
   Lock,
@@ -31,19 +34,28 @@ function errorText(error: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
-const STRATA_COLD_START_HINT = 'Starting local model, this can take up to a minute...';
+const LOCAL_COLD_START_HINT = 'Starting local model, this can take up to a minute...';
+
+function isLocalProvider(provider: ProviderInfo): boolean {
+  return provider.kind === 'local' || provider.id === 'custom';
+}
 
 export function ProvidersPanel({ state, onChange, onOpenSetup }: ProvidersPanelProps) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([state.active_provider]));
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const activeProvider = state.providers.find((provider) => provider.active) || null;
+  const otherProviders = state.providers.filter((provider) => !provider.active);
+  const hostedProviders = otherProviders.filter((provider) => !isLocalProvider(provider));
+  const localProviders = otherProviders.filter(isLocalProvider);
 
   useEffect(() => {
+    if (!activeProvider || activeProvider.configured) return;
     setExpanded((current) => {
-      if (current.has(state.active_provider)) return current;
+      if (current.has(activeProvider.id)) return current;
       const next = new Set(current);
-      next.add(state.active_provider);
+      next.add(activeProvider.id);
       return next;
     });
-  }, [state.active_provider]);
+  }, [activeProvider?.id, activeProvider?.configured]);
 
   function toggle(providerId: string) {
     setExpanded((current) => {
@@ -52,6 +64,19 @@ export function ProvidersPanel({ state, onChange, onOpenSetup }: ProvidersPanelP
       else next.add(providerId);
       return next;
     });
+  }
+
+  function renderProvider(provider: ProviderInfo) {
+    return (
+      <ProviderCard
+        key={provider.id}
+        provider={provider}
+        active={provider.active}
+        expanded={expanded.has(provider.id)}
+        onToggle={() => toggle(provider.id)}
+        onChange={onChange}
+      />
+    );
   }
 
   return (
@@ -64,8 +89,8 @@ export function ProvidersPanel({ state, onChange, onOpenSetup }: ProvidersPanelP
           <Lock className="h-4 w-4 text-faint" />
         </div>
         <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
-          Choose the engine that translates your documents. Keys stay on this machine and are never shown again
-          after saving.
+          The current provider is always shown at the top. Choose another to switch engines; keys stay on this
+          machine and are never shown again after saving.
         </p>
       </div>
 
@@ -76,21 +101,48 @@ export function ProvidersPanel({ state, onChange, onOpenSetup }: ProvidersPanelP
           </div>
         ) : null}
 
-        <div className="flex flex-col gap-2.5">
-          {state.providers.map((provider) => (
-            <ProviderCard
-              key={provider.id}
-              provider={provider}
-              active={provider.active}
-              expanded={expanded.has(provider.id)}
-              onToggle={() => toggle(provider.id)}
-              onActivate={() => {
-                setExpanded((current) => new Set(current).add(provider.id));
-              }}
-              onChange={onChange}
-            />
-          ))}
-        </div>
+        {activeProvider ? (
+          <div className="mb-4" data-testid="active-provider-section">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="section-label">Current provider</span>
+              <span className="text-[10px] text-faint">Used for new translations</span>
+            </div>
+            {renderProvider(activeProvider)}
+          </div>
+        ) : null}
+
+        {otherProviders.length > 0 ? (
+          <div>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="section-label">Switch provider</span>
+              <span className="text-[10px] text-faint">{otherProviders.length} available</span>
+            </div>
+
+            {hostedProviders.length > 0 ? (
+              <div className="mb-3.5">
+                <div className="mb-2 flex items-center gap-1.5">
+                  <Cloud className="h-3.5 w-3.5 text-faint" aria-hidden="true" />
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+                    Hosted APIs
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2.5">{hostedProviders.map(renderProvider)}</div>
+              </div>
+            ) : null}
+
+            {localProviders.length > 0 ? (
+              <div className="mb-3.5">
+                <div className="mb-2 flex items-center gap-1.5">
+                  <HardDrive className="h-3.5 w-3.5 text-faint" aria-hidden="true" />
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+                    Local / OpenAI-compatible
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2.5">{localProviders.map(renderProvider)}</div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-border/70 bg-panel/40 px-3 py-2.5 text-[10.5px] leading-relaxed text-faint">
           <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
@@ -121,11 +173,10 @@ interface ProviderCardProps {
   active: boolean;
   expanded: boolean;
   onToggle: () => void;
-  onActivate: () => void;
   onChange: (next: ProvidersState) => void;
 }
 
-function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChange }: ProviderCardProps) {
+function ProviderCard({ provider, active, expanded, onToggle, onChange }: ProviderCardProps) {
   const { toast } = useToast();
   const [modelDraft, setModelDraft] = useState(provider.model);
   const [baseDraft, setBaseDraft] = useState(provider.base_url);
@@ -276,7 +327,6 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
     try {
       const next = await api.activateProvider(provider.id);
       onChange(next);
-      onActivate();
       toast({ kind: 'success', title: `${provider.name} is now the active provider` });
     } catch (error) {
       toast({ kind: 'error', title: 'Could not activate provider', description: errorText(error) });
@@ -296,40 +346,66 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
   const keySourceLabel = keyOriginSourceLabel(provider);
 
   return (
-    <section className={cn('card overflow-hidden transition-colors', active && 'border-accent/40')}>
-      <button
-        type="button"
-        className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left transition-colors hover:bg-panel2/50"
-        onClick={onToggle}
-        aria-expanded={expanded}
-      >
-        <span
-          className={cn(
-            'h-2 w-2 shrink-0 rounded-full',
-            active ? (provider.configured ? 'bg-accent' : 'bg-warning') : 'bg-border',
-          )}
-          aria-hidden="true"
-        />
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[13px] font-semibold leading-none text-ink">{provider.name}</span>
-            {active ? (
-              <span className="rounded-full border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-accent">
-                Active
-              </span>
-            ) : null}
-            {!provider.configured ? (
-              <span className="rounded-full border border-warning/25 bg-warning/10 px-1.5 py-0.5 text-[9px] font-medium text-warning">
-                {provider.api_key_required ? 'key needed' : 'setup needed'}
-              </span>
-            ) : null}
+    <section
+      className={cn(
+        'card overflow-hidden transition-colors',
+        active && 'border-accent/50 bg-accent/[0.025] shadow-[0_0_0_1px_rgb(var(--accent)/0.12)]',
+      )}
+      data-testid={`provider-card-${provider.id}`}
+      data-active={active ? 'true' : 'false'}
+      aria-current={active ? 'true' : undefined}
+    >
+      <div className="flex items-center gap-2 px-3.5 py-3">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-colors"
+          onClick={onToggle}
+          aria-expanded={expanded}
+        >
+          <span
+            className={cn(
+              'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+              active ? 'border-accent bg-accent text-accentink' : 'border-border bg-panel',
+            )}
+            aria-hidden="true"
+          >
+            {active ? <Check className="h-2.5 w-2.5" strokeWidth={3} /> : null}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13px] font-semibold leading-none text-ink">{provider.name}</span>
+              {active ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-accent">
+                  <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                  Selected
+                </span>
+              ) : null}
+              {!provider.configured ? (
+                <span className="rounded-full border border-warning/25 bg-warning/10 px-1.5 py-0.5 text-[9px] font-medium text-warning">
+                  {provider.api_key_required ? 'key needed' : 'setup needed'}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1 truncate font-mono text-[10.5px] text-faint">{provider.model}</p>
           </div>
-          <p className="mt-1 truncate font-mono text-[10.5px] text-faint">{provider.model}</p>
-        </div>
-        <ChevronDown
-          className={cn('h-4 w-4 shrink-0 text-faint transition-transform duration-200', expanded && 'rotate-180')}
-        />
-      </button>
+          <ChevronDown
+            className={cn('h-4 w-4 shrink-0 text-faint transition-transform duration-200', expanded && 'rotate-180')}
+          />
+        </button>
+        {!active ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs shrink-0"
+            onClick={activate}
+            disabled={busy}
+            aria-label={`Select ${provider.name}`}
+            title={`Use ${provider.name} for new translations`}
+          >
+            {saving === 'activate' ? <Spinner className="h-3 w-3" /> : null}
+            Select
+          </button>
+        ) : null}
+      </div>
 
       {expanded ? (
         <div className="space-y-3.5 border-t border-border/70 px-3.5 pb-3.5 pt-3.5">
@@ -359,7 +435,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
                   setTestResult(null);
                 }}
                 placeholder={
-                  provider.cold_start ? 'Enter the local Strata server URL' : 'http://localhost:11434/v1'
+                  provider.cold_start ? 'Enter the local server URL' : 'http://localhost:11434/v1'
                 }
                 spellCheck={false}
                 autoComplete="off"
@@ -413,7 +489,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
             {provider.cold_start && (modelsLoading || testing) ? (
               <p className="mt-1 flex items-center gap-1.5 text-[10px] leading-relaxed text-accent">
                 <Spinner className="h-3 w-3" />
-                {STRATA_COLD_START_HINT}
+                {LOCAL_COLD_START_HINT}
               </p>
             ) : null}
             <p className="mt-1 text-[10px] leading-relaxed text-faint">
@@ -593,12 +669,6 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
               {testing ? <Spinner className="h-3.5 w-3.5" /> : <PlugZap className="h-3.5 w-3.5" />}
               Test connection
             </button>
-            {!active ? (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={activate} disabled={busy}>
-                {saving === 'activate' ? <Spinner className="h-3.5 w-3.5" /> : null}
-                Use this provider
-              </button>
-            ) : null}
             {dirty ? (
               <button
                 type="button"

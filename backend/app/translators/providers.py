@@ -39,16 +39,12 @@ class ProviderKeyMissingError(ProviderConfigError):
     pass
 
 
-STRATA_PROVIDER_ID = "strata"
-STRATA_UNREACHABLE_MESSAGE = (
-    "Local Strata server is unreachable or still starting; check that the host is awake."
-)
-STRATA_TIMEOUT_MESSAGE = (
-    "Local Strata server did not respond in time. It may still be starting; "
-    "check that the host is awake and try again."
-)
-STRATA_DEFAULT_TIMEOUT = 600.0
-STRATA_CONNECT_TIMEOUT = 20.0
+# The old standalone "strata" provider is now folded into Custom / Local.
+# Keep the id only so older config files can be migrated without losing their
+# endpoint, model, or key.
+LEGACY_STRATA_PROVIDER_ID = "strata"
+LOCAL_COLD_START_DEFAULT_TIMEOUT = 600.0
+LOCAL_COLD_START_CONNECT_TIMEOUT = 20.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +64,9 @@ class ProviderPreset:
     env_default_model: str | None = None
     env_label: str | None = None
     env_timeout: str | None = None
+    # "cloud" for hosted APIs; "local" for OpenAI-compatible endpoints that
+    # normally run on this machine or on a private network.
+    kind: str = "cloud"
     # On-demand local servers may cold-start on the first request and need
     # much more generous connect/read timeouts than hosted APIs.
     cold_start: bool = False
@@ -117,35 +116,33 @@ PRESETS: dict[str, ProviderPreset] = {
     "custom": ProviderPreset(
         id="custom",
         name="Custom / Local",
-        description="Any OpenAI-compatible endpoint, including Ollama, LM Studio, vLLM, or a gateway.",
+        description=(
+            "Any OpenAI-compatible endpoint: Ollama, LM Studio, vLLM, a local on-demand "
+            "server, or a gateway."
+        ),
         base_url="http://localhost:11434/v1",
         default_model="llama3.2",
         models=["llama3.2", "qwen2.5", "mistral", "gemma3"],
         api_key_required=False,
-        env_vars=("GLOSSARIA_CUSTOM_API_KEY", "OPENAI_API_KEY", "OLLAMA_API_KEY", "CUSTOM_API_KEY"),
+        env_vars=(
+            "GLOSSARIA_CUSTOM_API_KEY",
+            "GLOSSARIA_STRATA_API_KEY",
+            "OPENAI_API_KEY",
+            "OLLAMA_API_KEY",
+            "CUSTOM_API_KEY",
+        ),
         base_url_editable=True,
         homepage="https://ollama.com/",
-    ),
-    "strata": ProviderPreset(
-        id="strata",
-        name="Strata (local)",
-        description="Self-hosted OpenAI-compatible server that starts on demand and sleeps when idle.",
-        base_url="",
-        default_model="",
-        models=[],
-        api_key_required=False,
-        env_vars=("GLOSSARIA_STRATA_API_KEY",),
-        base_url_editable=True,
-        homepage="",
         env_base_url="GLOSSARIA_STRATA_URL",
         env_default_model="GLOSSARIA_STRATA_MODEL",
         env_label="GLOSSARIA_STRATA_LABEL",
         env_timeout="GLOSSARIA_STRATA_TIMEOUT",
+        kind="local",
         cold_start=True,
     ),
 }
 
-PROVIDER_ORDER = ["deepseek", "openrouter", "xai", "custom", "strata"]
+PROVIDER_ORDER = ["deepseek", "openrouter", "xai", "custom"]
 
 
 def _normalize_base_url(value: str, *, editable: bool) -> str:
@@ -184,12 +181,35 @@ def _validate_api_key(value: str) -> str:
     return key
 
 
-def _env_lookup(env: Mapping[str, str], preset: ProviderPreset) -> str | None:
+def _env_lookup(
+    env: Mapping[str, str], preset: ProviderPreset
+) -> tuple[str | None, str | None]:
     for name in preset.env_vars:
         value = (env.get(name) or "").strip()
         if value:
-            return value
-    return None
+            return value, name
+    return None, None
+
+
+def _safe_provider_entry(
+    entry: Mapping[str, Any], *, base_url_editable: bool
+) -> dict[str, Any]:
+    """Keep only the safe, public-shape fields from a saved provider entry."""
+    safe: dict[str, Any] = {}
+    model = entry.get("model")
+    if isinstance(model, str) and model.strip():
+        safe["model"] = model.strip()[:300]
+    api_key = entry.get("api_key")
+    if isinstance(api_key, str) and api_key.strip():
+        safe["api_key"] = api_key.strip()
+    if base_url_editable:
+        base_url = entry.get("base_url")
+        if isinstance(base_url, str):
+            try:
+                safe["base_url"] = _normalize_base_url(base_url, editable=True)
+            except ProviderConfigError:
+                pass
+    return safe
 
 
 @dataclass
@@ -200,6 +220,7 @@ class EffectiveProvider:
     api_key: str | None = None
     key_source: str | None = None
     stored_key: bool = False
+    key_env_var: str | None = None
     # The environment the provider was resolved with, used only for
     # non-secret runtime tuning such as local cold-start timeouts.
     env: Mapping[str, str] | None = field(default=None, repr=False, compare=False)
@@ -247,26 +268,37 @@ class ProviderStore:
             return
         providers_raw = raw.get("providers")
         providers: dict[str, Any] = {}
+        legacy_strata: dict[str, Any] | None = None
         if isinstance(providers_raw, dict):
             for pid, entry in providers_raw.items():
-                if pid not in PRESETS or not isinstance(entry, dict):
+                if not isinstance(entry, dict):
                     continue
-                safe: dict[str, Any] = {}
-                if isinstance(entry.get("model"), str) and entry["model"].strip():
-                    safe["model"] = entry["model"].strip()[:300]
-                if isinstance(entry.get("api_key"), str) and entry["api_key"].strip():
-                    safe["api_key"] = entry["api_key"].strip()
-                if PRESETS[pid].base_url_editable and isinstance(entry.get("base_url"), str):
-                    try:
-                        safe["base_url"] = _normalize_base_url(entry["base_url"], editable=True)
-                    except ProviderConfigError:
-                        pass
-                providers[pid] = safe
+                if pid == LEGACY_STRATA_PROVIDER_ID:
+                    legacy_strata = _safe_provider_entry(entry, base_url_editable=True)
+                    continue
+                if pid not in PRESETS:
+                    continue
+                providers[pid] = _safe_provider_entry(
+                    entry, base_url_editable=PRESETS[pid].base_url_editable
+                )
+        legacy_active = raw.get("active_provider") == LEGACY_STRATA_PROVIDER_ID
+        if legacy_strata is not None:
+            # Strata used to be a separate provider. Fold its connection
+            # details into Custom / Local so existing installs keep working.
+            existing = providers.get("custom")
+            if existing is None:
+                providers["custom"] = legacy_strata
+            elif legacy_active:
+                providers["custom"] = {**existing, **legacy_strata}
+            else:
+                for key, value in legacy_strata.items():
+                    existing.setdefault(key, value)
+        raw_active = raw.get("active_provider")
+        if raw_active == LEGACY_STRATA_PROVIDER_ID:
+            raw_active = "custom"
         self._state = {
             "version": 1,
-            "active_provider": raw.get("active_provider")
-            if raw.get("active_provider") in PRESETS
-            else "deepseek",
+            "active_provider": raw_active if raw_active in PRESETS else "deepseek",
             "providers": providers,
             "onboarding_completed": bool(raw.get("onboarding_completed", False)),
         }
@@ -323,9 +355,7 @@ class ProviderStore:
                 try:
                     base_url = _normalize_base_url(raw, editable=True)
                 except ProviderConfigError:
-                    base_url = ""
-            else:
-                base_url = ""
+                    base_url = preset.base_url
         return base_url
 
     def _preset_default_model(self, preset: ProviderPreset) -> str:
@@ -351,7 +381,7 @@ class ProviderStore:
         default_model = self._preset_default_model(preset)
         model = entry.get("model") if isinstance(entry.get("model"), str) else default_model
         stored_key = entry.get("api_key") if isinstance(entry.get("api_key"), str) else None
-        env_key = _env_lookup(self.env, preset)
+        env_key, env_key_var = _env_lookup(self.env, preset)
         if stored_key:
             key, source = stored_key, "config"
         elif env_key:
@@ -365,6 +395,7 @@ class ProviderStore:
             api_key=key,
             key_source=source,
             stored_key=bool(stored_key),
+            key_env_var=env_key_var if source == "environment" else None,
             env=self.env,
         )
 
@@ -418,8 +449,10 @@ class ProviderStore:
             "has_api_key": bool(effective.api_key),
             "api_key_masked": mask_key(effective.api_key),
             "key_origin": effective.key_source,
+            "key_env_var": effective.key_env_var,
             "configured": key_ok and bool(effective.base_url) and bool(effective.model),
             "cold_start": preset.cold_start,
+            "kind": preset.kind,
             "active": provider_id == self.active_provider_id(),
         }
 
@@ -495,6 +528,7 @@ class ProviderStore:
                 api_key=effective.api_key,
                 key_source=effective.key_source,
                 stored_key=effective.stored_key,
+                key_env_var=effective.key_env_var,
                 env=effective.env,
             )
         if effective.preset.api_key_required and not effective.api_key:
@@ -557,6 +591,7 @@ class ProviderStore:
             api_key=resolved_key,
             key_source=resolved_source,
             stored_key=effective.stored_key,
+            key_env_var=effective.key_env_var,
             env=effective.env,
         )
 
@@ -602,7 +637,7 @@ def _read_timeout(provider: ProviderPreset, requested: float, env: Mapping[str, 
                 value = 0.0
             if math.isfinite(value) and value > 0:
                 return value
-        return STRATA_DEFAULT_TIMEOUT
+        return LOCAL_COLD_START_DEFAULT_TIMEOUT
     return requested
 
 
@@ -613,7 +648,7 @@ def _provider_timeout(
 ) -> httpx.Timeout:
     if provider is not None and provider.cold_start:
         read_timeout = _read_timeout(provider, timeout, env)
-        return httpx.Timeout(read_timeout, connect=min(STRATA_CONNECT_TIMEOUT, read_timeout))
+        return httpx.Timeout(read_timeout, connect=min(LOCAL_COLD_START_CONNECT_TIMEOUT, read_timeout))
     return httpx.Timeout(timeout, connect=min(15.0, timeout))
 
 
@@ -630,9 +665,16 @@ def _make_client(
 def _request_error(provider: ProviderPreset, url: str, exc: Exception) -> ProviderError:
     if provider.cold_start:
         if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
-            return ProviderError(STRATA_UNREACHABLE_MESSAGE, retryable=True)
+            return ProviderError(
+                f"{provider.name} is unreachable or still starting; check that the host is awake.",
+                retryable=True,
+            )
         if isinstance(exc, httpx.TimeoutException):
-            return ProviderError(STRATA_TIMEOUT_MESSAGE, retryable=True)
+            return ProviderError(
+                f"{provider.name} did not respond in time. It may still be starting; "
+                "check that the host is awake and try again.",
+                retryable=True,
+            )
         return ProviderError(
             f"Could not reach {provider.name}. Check that the host is awake and the base URL is correct.",
             retryable=True,
@@ -976,6 +1018,7 @@ async def test_connection(
             api_key=effective.api_key,
             key_source=effective.key_source,
             stored_key=effective.stored_key,
+            key_env_var=effective.key_env_var,
             env=effective.env,
         )
         try:

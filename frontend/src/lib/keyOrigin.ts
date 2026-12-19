@@ -46,10 +46,12 @@ export function keyOriginMeta(origin: ProviderInfo['key_origin']): KeyOriginMeta
   return origin ? KEY_ORIGIN_META[origin] : UNKNOWN_ORIGIN_META;
 }
 
-export function keyOriginSourceLabel(provider: Pick<ProviderInfo, 'key_origin' | 'env_vars'>): string {
+export function keyOriginSourceLabel(
+  provider: Pick<ProviderInfo, 'key_origin' | 'env_vars' | 'key_env_var'>,
+): string {
   const meta = keyOriginMeta(provider.key_origin);
   if (meta.fromEnvironment) {
-    return `Loaded from ${provider.env_vars[0] || 'the environment'}`;
+    return `Loaded from ${provider.key_env_var || provider.env_vars[0] || 'the environment'}`;
   }
   return meta.sourceLabel;
 }

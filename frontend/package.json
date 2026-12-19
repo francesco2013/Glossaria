@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "node --test --test-concurrency=1 tests/newTranslation.test.mjs tests/mobileWorkspace.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/newTranslation.test.mjs tests/mobileWorkspace.test.mjs tests/providersOverview.test.mjs",
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {

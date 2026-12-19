@@ -14,14 +14,16 @@
 
 <p align="center">
   <a href="docs/media/hero-workspace-dark.png">
-    <img src="docs/media/hero-workspace-dark.png" alt="Glossaria's split-pane translation workspace in dark mode, with an English essay translated into Spanish." width="100%">
+    <img src="docs/media/hero-workspace-dark.png" alt="Glossaria's split-pane translation workspace in dark mode, with a synthetic field guide translated from English into Spanish." width="100%">
   </a>
 </p>
 
 <p align="center">
-  <img src="docs/media/demo.gif" alt="Animated demo: pasting a document, choosing Spanish and Literary, watching blocks stream into the translation pane, and opening the export menu." width="900">
+  <a href="docs/media/demo.mp4">
+    <img src="docs/media/demo.gif" alt="Animated walkthrough: uploading a DOCX sample, watching the reading overlay, translating it block by block, switching sidebar tabs, and opening the export menu." width="900">
+  </a>
 </p>
-<p align="center"><sub>Paste a document, choose a language and style, watch it stream in, then open the export menu. Captures use a local mock provider and sample text.</sub></p>
+<p align="center"><sub>Upload a DOCX sample, watch the reading overlay and live translation, switch views, then open the format-preserving export menu. <a href="docs/media/demo.mp4">Watch the 18-second MP4</a>. Captures use a local OpenAI-compatible mock provider and synthetic sample content; no hosted model, real API key, or personal document is involved.</sub></p>
 
 <p align="center">
   <a href="#what-glossaria-does">What it does</a> ·
@@ -44,24 +46,26 @@ Most translation tools see a page and return a wall of text. Glossaria reads the
 
 ### Bring your own engine
 
-- **Five provider modes** — DeepSeek, OpenRouter, xAI, Strata (local, on-demand), and Custom / Local for any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, a gateway, etc.).
-- **Strata cold starts** — point Glossaria at a self-hosted OpenAI-compatible server that loads its model on the first request and sleeps after idle. Longer connect/read timeouts, live model loading, and a cold-start hint are built in.
-- **Managed in the app** — add, replace, or clear keys, refresh live model lists, test a connection, and switch the active provider from the Providers panel.
+- **Four provider modes** — DeepSeek, OpenRouter, xAI, and Custom / Local for any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, a local on-demand server, a gateway, etc.).
+- **Local cold starts** — point the Custom / Local provider at a self-hosted OpenAI-compatible server that loads its model on the first request and sleeps after idle. Generous connect/read timeouts, live model loading, and a cold-start hint are built in.
+- **Managed in the app** — add, replace, or clear keys, refresh live model lists, test a connection, and switch the active provider from the Providers panel. The current provider is pinned at the top, with hosted and local choices grouped below.
 - **Keys stay local** — saved keys go to a gitignored `config.json` with `0600` permissions inside a `0700` directory. The API only returns a mask, and keys never enter history, exports, or logs. Environment variables can provide keys when no saved key exists.
 
-#### Strata (local, on-demand) configuration
+#### Local / OpenAI-compatible configuration
 
-Strata is an OpenAI-compatible server that starts its model on demand (the first request can take 20–60 seconds) and shuts down after idle. Configure its defaults through environment variables before starting Glossaria; they are only defaults, so a URL or model saved from the Providers panel still takes precedence.
+The Custom / Local provider can point at an on-demand OpenAI-compatible server that loads its model on the first request (often 20–60 seconds) and shuts down after idle. Configure its defaults through environment variables before starting Glossaria; they are only defaults, so a URL or model saved from the Providers panel still takes precedence.
+
+The variable names below are kept for backward compatibility with existing Strata deployments. Configs that used the old standalone Strata provider are migrated into Custom / Local automatically.
 
 | Variable | Purpose |
 | --- | --- |
-| `GLOSSARIA_STRATA_URL` | Default base URL (for example `http://192.0.2.10:8090/v1`). If unset, the preset appears as not configured and you can still enter a URL in the UI. |
-| `GLOSSARIA_STRATA_MODEL` | Default model ID, preselected in the Providers panel and setup wizard. |
-| `GLOSSARIA_STRATA_LABEL` | Optional display label for the preset. |
+| `GLOSSARIA_STRATA_URL` | Default base URL for Custom / Local (for example `http://192.0.2.10:8090/v1`). If unset, the local provider keeps its default localhost URL. |
+| `GLOSSARIA_STRATA_MODEL` | Default model ID, preselected for the local provider in the Providers panel and setup wizard. |
+| `GLOSSARIA_STRATA_LABEL` | Optional display label for the local provider. |
 | `GLOSSARIA_STRATA_API_KEY` | Optional bearer key, sent only when set. It is masked by the API and never logged. |
 | `GLOSSARIA_STRATA_TIMEOUT` | Optional read-timeout override in seconds. Defaults to 600 s; the connect timeout is 20 s. |
 
-The Strata preset defaults to a 20 s connect timeout and a 600 s read timeout for model listing, connection tests, and translations. Other providers keep their normal timeouts. Use **Load models** in Providers or the setup wizard to fetch the live list from `GET {base}/models`; the first request may show *Starting local model, this can take up to a minute...*. If the host is asleep or still starting, Glossaria reports that the local Strata server is unreachable or still starting.
+The Custom / Local provider uses a 20 s connect timeout and a 600 s read timeout for model listing, connection tests, and translations. Other providers keep their normal timeouts. Use **Load models** in Providers or the setup wizard to fetch the live list from `GET {base}/models`; the first request may show *Starting local model, this can take up to a minute...*. If the host is asleep or still starting, Glossaria reports that the local endpoint is unreachable or still starting.
 
 Example environment values (placeholders only):
 
@@ -102,14 +106,19 @@ For a systemd unit, use `Environment=` lines with the same names, for example `E
 | Workspace — dark | Workspace — light |
 | :---: | :---: |
 | [![Dark workspace](docs/media/hero-workspace-dark.png)](docs/media/hero-workspace-dark.png) | [![Light workspace](docs/media/workspace-light.png)](docs/media/workspace-light.png) |
-| **Block-for-block in the dark.** A 1,213-word essay translated into Spanish across three chunks, with headings, paragraphs, lists, and the register table aligned side by side. | **The same session in daylight.** The light editorial theme keeps long reading and editing sessions comfortable. |
+| **Block-for-block in the dark.** A synthetic DOCX field guide translated into Spanish across two chunks, with headings, paragraphs, a quote, lists, and a table aligned side by side. | **The same session in daylight.** The light editorial theme keeps long reading and editing sessions comfortable. |
 
-| Providers & keys | Glossary & export |
+| Providers & keys | Glossary & history |
 | :---: | :---: |
-| [![Providers setup](docs/media/providers-setup.png)](docs/media/providers-setup.png) | [![Glossary and export](docs/media/features-glossary-history.png)](docs/media/features-glossary-history.png) |
-| **DeepSeek, OpenRouter, xAI, and local endpoints.** Keys are masked and saved locally; the local engine is active. | **Enforce terminology, then export.** Lock glossary terms (including keep-unchanged entries) and open the format menu. |
+| [![Provider overview](docs/media/providers-setup.png)](docs/media/providers-setup.png) | [![Glossary and history](docs/media/features-glossary-history.png)](docs/media/features-glossary-history.png) |
+| **Cloud and local engines.** DeepSeek, OpenRouter, xAI, and Custom / Local (any OpenAI-compatible endpoint, including on-demand cold-start servers) are managed in one panel. The current provider is pinned at the top; keys stay local and are masked. | **Terminology and a searchable library.** Enforce glossary terms, then reopen, search, edit, or delete past translations from the local history drawer. |
 
-*All screenshots and the demo use the built-in Custom / Local provider pointed at a local OpenAI-compatible mock endpoint with original sample content. No hosted model, real API key, or personal document was used.*
+| Upload & reading progress | Mobile reader |
+| :---: | :---: |
+| [![Reading document overlay](docs/media/upload-progress.png)](docs/media/upload-progress.png) | <a href="docs/media/mobile-reader.png"><img src="docs/media/mobile-reader.png" alt="Glossaria's mobile reader showing a large Spanish translation pane with compact collapsible language and style controls." width="260"></a> |
+| **Clear intake.** A centered progress card names the current step and the file being read. | **A reader first.** The translation gets the screen; language, style, and glossary controls stay compact and collapsible. |
+
+*All screenshots and the demo use the built-in Custom / Local provider pointed at a local OpenAI-compatible mock endpoint, with a synthetic DOCX and Markdown sample. The local provider is shown with documentation-only placeholder values. No hosted model, real API key, or personal document was used.*
 
 ## Quick Start
 
@@ -155,7 +164,7 @@ The built UI uses relative asset and API URLs, so it can be served under a subpa
 .venv/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
 cd backend
-../.venv/bin/pytest -q        # 124 tests
+../.venv/bin/pytest -q        # 125 tests
 
 cd ../frontend
 npm run typecheck
@@ -172,7 +181,7 @@ upload / paste / camera photo
    parser registry (PDF + OCR, DOCX, ODT, PPTX, XLSX, Markdown, HTML, EPUB, RTF, subtitles, JSON/YAML/PO, images)
              │  ParsedDocument: typed blocks + metadata + warnings
              ▼
-   structure-aware chunker ──► provider adapter (DeepSeek · OpenRouter · xAI · Strata · Custom / Local)
+   structure-aware chunker ──► provider adapter (DeepSeek · OpenRouter · xAI · Custom / Local)
              │  SSE block stream (chunk_start · block · done)
              ▼
    editable output blocks ──► local SQLite history
@@ -189,7 +198,7 @@ upload / paste / camera photo
 | Interface | `frontend/src/` | React + TypeScript + Tailwind workspace, camera capture, setup guide, SSE client |
 | Local state | `backend/data/` | `config.json` (keys, providers, setup flag; `0600`), `glossaria.sqlite3`, and retained originals under `sources/` |
 
-Interactive FastAPI docs are available at `/docs` while the server is running. The backend test suite covers parsing, chunking, providers, exporters, jobs, history, setup, language detection, telemetry guards, and more; the frontend test suite covers new-translation navigation, and the frontend is type-checked with `tsc`.
+Interactive FastAPI docs are available at `/docs` while the server is running. The backend test suite covers parsing, chunking, providers, exporters, jobs, history, setup, language detection, telemetry guards, and more; the frontend test suite covers new-translation navigation, mobile workspace controls, and the provider overview, and the frontend is type-checked with `tsc`.
 
 ## Supported Formats
 

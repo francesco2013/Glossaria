@@ -129,8 +129,10 @@ export interface ProviderInfo {
   has_api_key: boolean;
   api_key_masked?: string | null;
   key_origin?: 'config' | 'environment' | 'draft' | null;
+  key_env_var?: string | null;
   configured: boolean;
   cold_start?: boolean;
+  kind?: 'cloud' | 'local';
   active: boolean;
 }
 
