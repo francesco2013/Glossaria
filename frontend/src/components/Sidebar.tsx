@@ -68,11 +68,11 @@ export function Sidebar({
         <button
           type="button"
           onClick={onNewTranslation}
-          className="btn btn-primary btn-sm w-full justify-start shadow-[0_1px_0_0_rgb(255_255_255/0.18)_inset,0_10px_24px_-14px_rgb(var(--accent)/0.7)]"
+          className="btn btn-secondary btn-xs w-fit"
           title="Start a new translation"
           aria-label="New translation"
         >
-          <FilePlus2 className="h-4 w-4" />
+          <FilePlus2 className="h-3.5 w-3.5 text-accent" />
           New translation
         </button>
         <div
