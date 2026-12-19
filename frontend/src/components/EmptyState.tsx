@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ArrowRight,
+  Camera,
   ClipboardPaste,
   FileStack,
   PencilLine,
@@ -16,6 +17,7 @@ import { cn } from '../lib/utils';
 interface EmptyStateProps {
   catalog: Catalog | null;
   onPickFile: () => void;
+  onOpenCamera: () => void;
   onOpenPaste: () => void;
   onParseSample: () => void;
   sampleLoading?: boolean;
@@ -41,7 +43,14 @@ const FORMAT_SHORT_LABELS: Record<string, string> = {
   pdf: 'PDF',
 };
 
-export function EmptyState({ catalog, onPickFile, onOpenPaste, onParseSample, sampleLoading }: EmptyStateProps) {
+export function EmptyState({
+  catalog,
+  onPickFile,
+  onOpenCamera,
+  onOpenPaste,
+  onParseSample,
+  sampleLoading,
+}: EmptyStateProps) {
   const [showAllFormats, setShowAllFormats] = useState(false);
   const formats = useMemo(() => {
     const source = catalog?.inputFormats || [];
@@ -98,6 +107,17 @@ export function EmptyState({ catalog, onPickFile, onOpenPaste, onParseSample, sa
                 className="btn btn-secondary"
                 onClick={(event) => {
                   event.stopPropagation();
+                  onOpenCamera();
+                }}
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Take photo
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={(event) => {
+                  event.stopPropagation();
                   onOpenPaste();
                 }}
               >
@@ -122,7 +142,8 @@ export function EmptyState({ catalog, onPickFile, onOpenPaste, onParseSample, sa
               </button>
             </div>
             <p className="relative mt-4 text-[11px] text-faint">
-              PDF scans and images are read on this machine with local OCR.
+              PDF scans, images, and camera photos are read on this machine with local OCR and automatic language
+              detection.
             </p>
           </div>
 

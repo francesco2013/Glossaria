@@ -95,6 +95,7 @@ class ParsedDocument(BaseModel):
     metadata: DocumentMetadata = Field(default_factory=DocumentMetadata)
     warnings: list[str] = Field(default_factory=list)
     detected_language: str | None = None
+    detected_language_confidence: float | None = None
     default_export: str = "txt"
     # Opaque, exporter-specific source information (structured trees, PO entries, sheet names…).
     source_data: dict[str, Any] | None = None

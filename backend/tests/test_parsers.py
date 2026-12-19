@@ -67,6 +67,8 @@ def test_plain_text_blocks_lists_and_metadata():
     assert doc.metadata.translatable_block_count == len(doc.blocks)
     assert doc.title == "notes"
     assert doc.detected_language == "en"
+    assert doc.detected_language_confidence is not None
+    assert 0 < doc.detected_language_confidence <= 1
 
 
 def test_plain_text_legacy_encoding_and_language_detection():
@@ -75,6 +77,8 @@ def test_plain_text_legacy_encoding_and_language_detection():
     doc = parse_bytes(data, "carta.txt")
     assert "oración" in doc.blocks[0].text
     assert doc.detected_language == "es"
+    assert doc.detected_language_confidence is not None
+    assert 0 < doc.detected_language_confidence <= 1
 
 
 def test_markdown_structure_frontmatter_and_raw_html():
@@ -709,6 +713,21 @@ def test_image_parser_uses_ocr_and_returns_paragraph_blocks(monkeypatch):
     assert all(block.type == "paragraph" for block in doc.blocks)
     assert any("OCR" in warning for warning in doc.warnings)
     assert doc.metadata.page_count == 1
+    assert doc.detected_language == "en"
+    assert doc.detected_language_confidence is not None
+
+
+def test_image_parser_auto_detects_spanish_from_ocr(monkeypatch):
+    monkeypatch.setattr(
+        "app.parsers.images.ocr_image_paragraphs",
+        lambda image: [
+            "Esta es una oración escrita en español para comprobar la detección automática de idioma."
+        ],
+    )
+    doc = parse_bytes(_png_bytes(), "scan-es.png")
+    assert doc.detected_language == "es"
+    assert doc.detected_language_confidence is not None
+    assert 0 < doc.detected_language_confidence <= 1
 
 
 def test_image_parser_surfaces_ocr_errors(monkeypatch):

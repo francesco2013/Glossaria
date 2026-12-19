@@ -9,7 +9,7 @@ from pathlib import PurePath
 from typing import Any, Callable
 
 from app.formats import DEFAULT_EXPORT, EXTENSION_TO_PARSER, FORMAT_LABELS, PARSER_EXTENSIONS
-from app.languages import detect_language
+from app.languages import detect_language_details
 from app.models import Block, DocumentMetadata, ParsedDocument, TranslationSettings
 
 
@@ -159,6 +159,10 @@ def finalize_document(
         table_count=sum(1 for b in blocks if b.type == "table"),
         encoding=raw.encoding,
     )
+    if plain_translatable.strip():
+        detected_language, detected_language_confidence = detect_language_details(plain_translatable)
+    else:
+        detected_language, detected_language_confidence = None, None
     return ParsedDocument(
         format=format_key,
         filename=filename,
@@ -166,7 +170,8 @@ def finalize_document(
         blocks=blocks,
         metadata=metadata,
         warnings=list(dict.fromkeys(raw.warnings)),
-        detected_language=detect_language(plain_translatable) if plain_translatable.strip() else None,
+        detected_language=detected_language,
+        detected_language_confidence=detected_language_confidence,
         default_export=default_export or DEFAULT_EXPORT.get(format_key, "txt"),
         source_data=raw.source_data,
     )

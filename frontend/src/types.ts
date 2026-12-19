@@ -50,6 +50,7 @@ export interface ParsedDocument {
   metadata: DocumentMetadata;
   warnings: string[];
   detected_language?: string | null;
+  detected_language_confidence?: number | null;
   default_export: string;
   source_data?: Record<string, unknown> | null;
 }

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   BookMarked,
+  Camera,
   CheckCircle2,
   CircleSlash,
   ClipboardPaste,
@@ -68,6 +69,7 @@ interface WorkspaceProps {
   onOpenProviders: () => void;
   onOpenGlossary: () => void;
   onPickFile: () => void;
+  onOpenCamera: () => void;
   onOpenPaste: () => void;
 }
 
@@ -201,6 +203,7 @@ export function Workspace({
   onOpenProviders,
   onOpenGlossary,
   onPickFile,
+  onOpenCamera,
   onOpenPaste,
 }: WorkspaceProps) {
   const [hovered, setHovered] = useState<number | null>(null);
@@ -238,6 +241,11 @@ export function Workspace({
         ? languageName(doc.detected_language, languages)
         : null
       : languageName(prefs.sourceLanguage, languages);
+  const detectionConfidence =
+    doc.detected_language_confidence !== null && doc.detected_language_confidence !== undefined
+      ? Math.round(Math.min(1, Math.max(0, doc.detected_language_confidence)) * 100)
+      : null;
+  const detectionConfidenceLabel = detectionConfidence !== null ? ` (${detectionConfidence}%)` : '';
   const targetCode = outputTargetLanguage || prefs.targetLanguage;
   const targetLanguageLabel = languageName(targetCode, languages);
   const targetDir = isRtlLanguage(targetCode) ? 'rtl' : 'auto';
@@ -367,7 +375,9 @@ export function Workspace({
                 <span className="inline-flex items-center gap-2">
                   <span className="h-2.5 w-px bg-border" aria-hidden="true" />
                   <span className="truncate">
-                    {prefs.sourceLanguage === 'auto' ? `Detected · ${detectedSource}` : detectedSource}
+                    {prefs.sourceLanguage === 'auto'
+                      ? `Auto-detected · ${detectedSource}${detectionConfidenceLabel}`
+                      : detectedSource}
                   </span>
                 </span>
               ) : null}
@@ -389,6 +399,15 @@ export function Workspace({
             <WarningsNotice warnings={doc.warnings} />
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onOpenCamera}
+              aria-label="Take a photo"
+              title="Take a photo"
+            >
+              <Camera className="h-[16px] w-[16px]" />
+            </button>
             <button
               type="button"
               className="icon-btn"
@@ -625,7 +644,9 @@ export function Workspace({
             <div className="flex min-w-0 items-center gap-2">
               <span className="section-label">Original</span>
               <span className="truncate text-[11.5px] text-muted">
-                {prefs.sourceLanguage === 'auto' && detectedSource ? `Auto-detected · ${detectedSource}` : detectedSource || 'Unknown language'}
+                {prefs.sourceLanguage === 'auto' && detectedSource
+                  ? `Auto-detected · ${detectedSource}${detectionConfidenceLabel}`
+                  : detectedSource || 'Unknown language'}
               </span>
               <span className="hidden font-mono text-[10px] text-faint sm:inline">
                 {formatNumber(doc.metadata.word_count)} words

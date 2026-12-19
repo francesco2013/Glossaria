@@ -30,13 +30,20 @@ import {
   storeTheme,
 } from './lib/storage';
 import type { Theme } from './lib/storage';
-import { fileAcceptList, makeInitialOutputBlocks, needsTranslation, resetOutputBlock } from './lib/utils';
+import {
+  fileAcceptList,
+  languageName,
+  makeInitialOutputBlocks,
+  needsTranslation,
+  resetOutputBlock,
+} from './lib/utils';
 import { Header, BrandMark } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { EmptyState } from './components/EmptyState';
 import { Workspace } from './components/Workspace';
 import type { JobProgress } from './components/Workspace';
 import { PasteModal } from './components/PasteModal';
+import { CameraCapture } from './components/CameraCapture';
 import { SetupWizard } from './components/SetupWizard';
 import type { SetupAction } from './components/SetupWizard';
 import { useToast } from './components/Toasts';
@@ -146,6 +153,7 @@ export default function App() {
   const [cancelling, setCancelling] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [sampleLoading, setSampleLoading] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteBusy, setPasteBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -172,6 +180,7 @@ export default function App() {
   const connectStreamRef = useRef<(id: string, after?: number) => void>(() => undefined);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const parsingRef = useRef(false);
   const pasteBusyRef = useRef(false);
   const sampleBusyRef = useRef(false);
@@ -593,10 +602,15 @@ export default function App() {
       try {
         const nextDocument = await api.parseFile(file);
         installDocument(nextDocument);
+        const detected = nextDocument.detected_language
+          ? languageName(nextDocument.detected_language, catalog?.languages || [])
+          : null;
         toast({
           kind: 'success',
           title: 'Document ready',
           description: `${nextDocument.metadata.format_label} · ${nextDocument.metadata.word_count.toLocaleString()} words${
+            detected ? ` · ${detected} detected` : ''
+          }${
             nextDocument.warnings.length ? ` · ${nextDocument.warnings.length} parsing note(s)` : ''
           }`,
         });
@@ -611,7 +625,7 @@ export default function App() {
         setParsing(false);
       }
     },
-    [installDocument, toast],
+    [catalog, installDocument, toast],
   );
 
   const handlePasteParse = useCallback(
@@ -623,10 +637,15 @@ export default function App() {
         const nextDocument = await api.parseText(text, hint);
         installDocument(nextDocument);
         setPasteOpen(false);
+        const detected = nextDocument.detected_language
+          ? languageName(nextDocument.detected_language, catalog?.languages || [])
+          : null;
         toast({
           kind: 'success',
           title: 'Text ready',
-          description: `${nextDocument.metadata.format_label} · ${nextDocument.metadata.word_count.toLocaleString()} words`,
+          description: `${nextDocument.metadata.format_label} · ${nextDocument.metadata.word_count.toLocaleString()} words${
+            detected ? ` · ${detected} detected` : ''
+          }`,
         });
         return true;
       } catch (error) {
@@ -641,7 +660,7 @@ export default function App() {
         setPasteBusy(false);
       }
     },
-    [installDocument, toast],
+    [catalog, installDocument, toast],
   );
 
   const handleSample = useCallback(async () => {
@@ -684,6 +703,14 @@ export default function App() {
     [handleFile],
   );
 
+  const handleCameraCapture = useCallback(
+    (file: File) => {
+      setCameraOpen(false);
+      void handleFile(file);
+    },
+    [handleFile],
+  );
+
   /* ---------------------------------------------------------------- */
   /* translation actions                                               */
   /* ---------------------------------------------------------------- */
@@ -696,6 +723,28 @@ export default function App() {
     setSidebarTab('glossary');
     if (!isDesktop) setSidebarOpen(true);
   }, [isDesktop]);
+
+  const openCamera = useCallback(() => {
+    setSidebarOpen(false);
+    const canUseInAppCamera =
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia) &&
+      window.isSecureContext;
+    if (canUseInAppCamera) {
+      setCameraOpen(true);
+    } else {
+      // On phones over plain HTTP (or browsers without getUserMedia) fall back to
+      // the standard capture input, which opens the native camera app.
+      cameraInputRef.current?.click();
+    }
+  }, []);
+
+  const handleCameraFallback = useCallback(() => {
+    const input = cameraInputRef.current;
+    setCameraOpen(false);
+    // Trigger the native camera while the click still has user activation.
+    input?.click();
+  }, []);
 
   const openSetupGuide = useCallback(() => {
     setSidebarOpen(false);
@@ -1142,12 +1191,14 @@ export default function App() {
               onOpenProviders={openProviders}
               onOpenGlossary={openGlossary}
               onPickFile={() => fileInputRef.current?.click()}
+              onOpenCamera={openCamera}
               onOpenPaste={openPaste}
             />
           ) : (
             <EmptyState
               catalog={catalog}
               onPickFile={() => fileInputRef.current?.click()}
+              onOpenCamera={openCamera}
               onOpenPaste={openPaste}
               onParseSample={() => void handleSample()}
               sampleLoading={sampleLoading}
@@ -1215,6 +1266,17 @@ export default function App() {
         tabIndex={-1}
       />
 
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFileInput}
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+
       <PasteModal
         open={pasteOpen}
         onClose={() => setPasteOpen(false)}
@@ -1241,6 +1303,14 @@ export default function App() {
         }}
         onConfirm={() => void confirmDelete()}
       />
+
+      {cameraOpen ? (
+        <CameraCapture
+          onCapture={handleCameraCapture}
+          onClose={() => setCameraOpen(false)}
+          onFallback={handleCameraFallback}
+        />
+      ) : null}
 
       {wizardOpen ? (
         <SetupWizard

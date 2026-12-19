@@ -163,22 +163,37 @@ def normalize_language_code(raw: str | None) -> str | None:
     return None
 
 
-def detect_language(text: str) -> str | None:
-    """Best-effort source language detection. Returns a catalog code or None."""
+def detect_language_details(text: str) -> tuple[str | None, float | None]:
+    """Detect the source language and return (catalog code, confidence).
+
+    ``langdetect`` returns one or more ranked candidates. We accept the first
+    candidate that maps onto a language in our catalog and pass its probability
+    through so the UI can show how confident the automatic detection was.
+    Returns ``(None, None)`` when the text is too short or detection fails.
+    """
     sample = re.sub(r"\s+", " ", text or "").strip()
     if len(sample) < 12 or detect_langs is None:
-        return None
+        return None, None
     # langdetect becomes slow on very long input; a representative sample is enough.
     sample = sample[:6000]
     try:
         results = detect_langs(sample)
     except Exception:
-        return None
+        return None, None
     for result in results[:3]:
         code = normalize_language_code(result.lang)
         if code:
-            return code
-    return None
+            try:
+                confidence = float(result.prob)
+            except (AttributeError, TypeError, ValueError):
+                confidence = None
+            return code, confidence
+    return None, None
+
+
+def detect_language(text: str) -> str | None:
+    """Best-effort source language detection. Returns a catalog code or None."""
+    return detect_language_details(text)[0]
 
 
 STYLES: list[dict[str, str]] = [

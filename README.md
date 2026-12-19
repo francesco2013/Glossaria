@@ -9,9 +9,10 @@ It runs entirely on your machine: parsed documents stay in memory until translat
 ## Highlights
 
 - **Universal parsing with structure kept** — headings, paragraphs, bullet/numbered lists, tables, code blocks, quotes, key paths, and subtitle timestamps become a structured intermediate representation.
-- **Drag-and-drop, file picker, and direct paste** — accepts all formats below, auto-detects Markdown structure in pasted text, and previews format, pages, words, characters, detected language, and parser warnings.
+- **Drag-and-drop, file picker, camera capture, and direct paste** — accepts all formats below, auto-detects Markdown structure in pasted text, and previews format, pages, words, characters, detected language with confidence, and parser warnings.
+- **Mobile camera capture** — **Take photo** on the home screen or the camera icon in the workspace opens an in-app camera preview where the browser allows it, with rear/front switching, shutter, preview, and retake. On plain HTTP or when live capture is unavailable, it falls back to the device’s native camera input. Captured photos go through local OCR and automatic language detection before translation.
 - **First-class providers, configured in the UI** — DeepSeek, OpenRouter, xAI, and a Custom / Local (Ollama, LM Studio, vLLM, gateway) OpenAI-compatible endpoint. Add, replace, clear, and test API keys from the sidebar; saved keys are only ever shown as a mask.
-- **Context-aware translation** — smart chunking by structural block with neighboring text as context, custom glossary enforcement (term pairs or do-not-translate), source language auto-detection or manual override, 80+ target languages, and five registers: Natural, Formal, Technical, Literary, Concise.
+- **Context-aware translation** — smart chunking by structural block with neighboring text as context, custom glossary enforcement (term pairs or do-not-translate), source language auto-detection with confidence or manual override, 80+ target languages, and five registers: Natural, Formal, Technical, Literary, Concise.
 - **Live progress with control** — stream progress per chunk and block, cancel at any time, retry a single failed block or all unfinished blocks, and edit any completed translation inline (edits auto-save).
 - **Synchronized split-pane workspace** — original on the left, translation on the right; hover a block to highlight its counterpart; one-click copy per block or for the whole document.
 - **Ten clean export formats** — `.docx`, `.pdf`, `.md`, `.txt`, `.html`, `.srt`, `.vtt`, `.xlsx`, `.csv`, and `.json`, defaulting to the closest matching format for the input.
@@ -53,7 +54,7 @@ Everything except PDF export works without Pango; if WeasyPrint cannot load, cho
 
 ### OCR notes
 
-- **Bundled:** RapidOCR + ONNX Runtime (installed from `requirements.txt`) reads scanned PDF pages and images locally. It is best for Latin and Chinese/Japanese/Korean text among others; accuracy varies with scan quality.
+- **Bundled:** RapidOCR + ONNX Runtime (installed from `requirements.txt`) reads scanned PDF pages, images, and camera photos locally. It is best for Latin and Chinese/Japanese/Korean text among others; accuracy varies with scan quality.
 - **Optional wider language coverage:** install the Tesseract binary and `pytesseract` into `.venv`. When both are present, Glossaria prefers Tesseract. Set the language packs with `GLOSSARIA_OCR_LANGS` (default `eng`, e.g. `eng+deu+fra`). On Debian/Ubuntu: `sudo apt-get install tesseract-ocr tesseract-ocr-deu`, then `.venv/bin/pip install pytesseract`.
 - Scanned pages that cannot be read are never silently skipped: the page's warnings appear in the document header, and an image-only file with no OCR engine returns a clear error.
 
@@ -95,14 +96,32 @@ Keys are never written to history, exports, logs, or the browser after the Save 
 
 ## Using Glossaria
 
-1. **Drop a file, pick one, or paste text.** Multiple files are not queued — the first dropped file is parsed. Parser warnings (OCR uncertainty, skipped obsolete entries, hidden media, etc.) appear as "parsing notes" in the workspace.
-2. **Set the brief.** Choose source language (Auto uses the detected language, which you can override), target language, register, and optional glossary terms. The provider comes from the active header badge.
+1. **Drop a file, pick one, paste text, or take a photo.** Multiple files are not queued — the first dropped file is parsed. Camera captures and file uploads use the same local OCR path. Parser warnings (OCR uncertainty, skipped obsolete entries, hidden media, etc.) appear as "parsing notes" in the workspace.
+2. **Set the brief.** Source defaults to Auto, which uses the detected language shown with its confidence; choose a specific language to override it. Then pick the target language, register, and optional glossary terms. The provider comes from the active header badge.
 3. **Translate.** Blocks are chunked by structure with neighboring context. The target pane fills in block by block; the progress strip reports blocks and chunks and offers **Cancel**. Code blocks are kept verbatim and marked accordingly.
 4. **Refine.** Click any translated text, heading, list item, table cell, cue, or localization value to edit it. Edits auto-save to history. A failed block shows its error and a **Retry** button; **Retry unfinished** retries all non-done blocks.
 5. **Export or copy.** Export uses the input's closest matching format by default — click the split button for that format, or open the chevron for all ten. **Copy** copies the full translated document (timestamps and key labels included); each block has its own copy button.
 6. **Reopen past work.** Search history by title, original text, or translated text; click to reopen, use the trash icon to delete after confirmation.
 
 The translation pane header follows the target language of the current translation; changing the language/style selectors afterwards prepares the next run ("Translate again"), while exporting/copying still uses the current translation's language.
+
+## Camera capture and automatic language detection
+
+![Camera capture on mobile](docs/screenshots/camera-mobile.png)
+
+**Camera capture.** Use **Take photo** on the home screen or the camera icon in the workspace toolbar. The workflow is built for phones and tablets but works in a desktop browser with a webcam too:
+
+- **In-app camera (secure contexts):** On HTTPS or localhost, Glossaria opens a live camera preview using the device’s environment-facing camera. You can switch to the front camera, take the photo, review it, retake it, and then click **Use this photo**. The stream is stopped when the preview closes, and the captured JPEG is capped at 2200px on its longest edge.
+- **Native-camera fallback:** On plain HTTP (for example, a phone opening `http://192.168.x.x:8000`) or when the browser cannot use `getUserMedia`, the button opens a hidden `<input type="file" accept="image/*" capture="environment">`, which hands off to the phone’s native camera app. The same fallback is offered inside the camera modal as **Use system camera** if permission is denied or no camera is found.
+- **Local OCR, then translate:** The photo is sent to the local `/api/parse` endpoint, OCR extracts paragraph blocks with an OCR-accuracy note, and the workspace opens ready to translate. Live camera frames never leave the device; only the photo the user explicitly confirms is sent (to the local backend), and only when they translate does extracted text go to the configured translation provider.
+- **Permissions:** The browser asks for camera access when the in-app preview starts. If access is blocked, allow it in site settings and try again, or use **Use system camera**. In-app live capture requires HTTPS or localhost; the native fallback works without HTTPS.
+
+**Automatic language detection.** The source language defaults to **Auto** for every input: files, pasted text, OCR’d PDF pages and images, and camera captures.
+
+- On every parse the backend runs `langdetect` over the translatable text, maps the result to the closest catalog language, and returns both `detected_language` and `detected_language_confidence` from `/api/parse`. The values are stored with the document and its history record.
+- The UI surfaces this immediately: the source selector reads **Auto · English**, the document header and original pane show **Auto-detected · English (100%)**, and the “Document ready” toast reports the detected language. The OpenAPI schema at `/docs` includes the confidence field.
+- When the translation runs, the detected language is passed into the system prompt as “auto-detected Spanish (es); verify from the text”. Selecting a specific source language in the From menu overrides automatic detection for that run.
+- Detection is best-effort: very short strings (under 12 characters), mixed-language documents, and OCR with heavy errors can be ambiguous. The confidence percentage and manual override make that visible and correctable.
 
 ## Supported formats
 
@@ -122,7 +141,7 @@ The translation pane header follows the target language of the current translati
 | Subtitles | `.srt`, `.vtt` | Cue text and timestamps normalized to `HH:MM:SS.mmm`; basic subtitle tags removed; WebVTT header metadata, `NOTE`/`STYLE`/`REGION` blocks skipped; voice tags become `Name:` labels | Same as input |
 | JSON / YAML | `.json`, `.yaml`, `.yml` | Every non-empty string leaf becomes a key-value block; keys, numbers, booleans, empty strings and nesting are kept for reconstruction | `.json` |
 | PO | `.po`, `.pot` | `msgid` and `msgid_plural` blocks, context labels, fuzzy entries included, obsolete entries skipped with a note; header preserved | `.json` |
-| Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.gif` | Local OCR paragraphs and an OCR-accuracy note | `.txt` |
+| Images | `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.gif` | Local OCR paragraphs, camera capture support, and an OCR-accuracy note | `.txt` |
 
 `ODT`, `PPTX`, `RTF`, `EPUB`, `YAML`, `PO`, and images do not have their own exporters above; their default maps to the closest clean format (`.docx`, `.html`, `.json`, or `.txt`). Any of the ten export formats can be chosen from the menu. Marked-up formats are flattened to plain inline text; block-level structure is what the pipeline preserves. Code blocks are never sent for translation.
 
@@ -150,7 +169,7 @@ Glossaria/
 │   │   ├── translators/          # providers.py, chunker.py, prompts.py, engine.py
 │   │   ├── services/             # jobs.py (async jobs + SSE), history.py (SQLite)
 │   │   └── exporters/            # registry + text_formats, html_formats, docx_format, office_formats, subtitles, json_format
-│   ├── tests/                    # 104 pytest tests
+│   ├── tests/                    # 109 pytest tests
 │   ├── requirements.txt
 │   └── requirements-dev.txt
 ├── frontend/
@@ -200,7 +219,7 @@ npm run dev            # http://localhost:5173
 cd backend && pytest -q
 ```
 
-The test suite (104 tests) covers every parser including generated PDF/DOCX/ODT/PPTX/XLSX/EPUB fixtures and mocked OCR, the structure-preserving chunker (tables split only between rows, code excluded, context bounds, retries), provider config validation and `0600` persistence, key masking/redaction and mocked HTTP calls, all exporters, API/job integration with a mocked provider (SSE flow, partial errors, retry-block, cancel, export, history search/edit/delete), first-run setup state persistence, and telemetry suppression. Useful environment knobs: `GLOSSARIA_DATA_DIR`, `GLOSSARIA_MAX_UPLOAD_MB` (default 40), `GLOSSARIA_MAX_TEXT_CHARS` (default 2,000,000), `GLOSSARIA_OCR_LANGS`, `GLOSSARIA_CORS_ORIGINS`.
+The test suite (109 tests) covers every parser including generated PDF/DOCX/ODT/PPTX/XLSX/EPUB fixtures and mocked OCR, the structure-preserving chunker (tables split only between rows, code excluded, context bounds, retries), provider config validation and `0600` persistence, key masking/redaction and mocked HTTP calls, all exporters, API/job integration with a mocked provider (SSE flow, partial errors, retry-block, cancel, export, history search/edit/delete), first-run setup state persistence, language auto-detection with confidence (including OCR images and prompt injection), and telemetry suppression. Useful environment knobs: `GLOSSARIA_DATA_DIR`, `GLOSSARIA_MAX_UPLOAD_MB` (default 40), `GLOSSARIA_MAX_TEXT_CHARS` (default 2,000,000), `GLOSSARIA_OCR_LANGS`, `GLOSSARIA_CORS_ORIGINS`.
 
 ## Telemetry and network access
 
@@ -219,7 +238,7 @@ Glossaria is local-first. By default everything lives in **`backend/data/`** ins
 | --- | --- | --- |
 | Provider config & saved API keys | `backend/data/config.json` | Directory `0700`, file `0600`, gitignored. Holds provider base URLs/models, the active provider, the `onboarding_completed` setup flag, and keys saved through the UI. Keys supplied through environment variables are not written here. The API only ever returns a mask. |
 | Translation history | `backend/data/glossaria.sqlite3` (+ `-wal`/`-shm` sidecars) | SQLite database with parsed source documents, translated output blocks, language/style settings, job state, and searchable text. No API keys are stored in it. |
-| Uploaded documents | Not written to the data folder | Uploads are parsed in memory for the active request. Extracted text and translations are stored in the history database when you translate. |
+| Uploaded documents and camera captures | Not written to the data folder | Parsed in memory for the active request. Extracted text and translations are stored in the history database when you translate. |
 | Exports | Not stored by Glossaria | Generated on demand and sent to your browser as a download. |
 | Browser preferences | This browser’s `localStorage` | Theme (`glossaria:theme`), default languages/style (`glossaria:prefs`), and glossary terms (`glossaria:glossary`). No API keys. |
 

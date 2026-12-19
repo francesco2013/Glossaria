@@ -217,6 +217,8 @@ def test_parse_endpoint_handles_pasted_text_and_uploads(api_client: TestClient):
     assert document["format"] == "txt"
     assert [block["type"] for block in document["blocks"]] == ["paragraph", "paragraph"]
     assert document["detected_language"] == "en"
+    assert document["detected_language_confidence"] is not None
+    assert 0 < document["detected_language_confidence"] <= 1
     assert document["metadata"]["word_count"] > 0
 
     markdown = api_client.post("/api/parse", data={"text": "# A heading\n\nSome **bold** text.", "format_hint": "markdown"})
