@@ -128,7 +128,7 @@ export interface ProviderInfo {
   model: string;
   has_api_key: boolean;
   api_key_masked?: string | null;
-  api_key_source?: 'config' | 'environment' | 'draft' | null;
+  key_origin?: 'config' | 'environment' | 'draft' | null;
   configured: boolean;
   active: boolean;
 }

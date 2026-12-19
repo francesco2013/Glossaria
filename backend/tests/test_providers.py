@@ -87,7 +87,7 @@ def test_saving_a_key_writes_a_0600_file_and_returns_only_a_mask(tmp_path: Path)
 
     assert info["has_api_key"] is True
     assert info["api_key_masked"] == "••••••••" + SECRET_TAIL
-    assert info["api_key_source"] == "config"
+    assert info["key_origin"] == "config"
     assert info["configured"] is True
     assert info["model"] == "deepseek-reasoner"
     assert SECRET not in json.dumps(info)
@@ -125,10 +125,10 @@ def test_environment_keys_are_used_when_no_saved_key_exists(tmp_path: Path):
     )
     by_id = {provider["id"]: provider for provider in store.public_state()["providers"]}
     assert by_id["deepseek"]["has_api_key"] is True
-    assert by_id["deepseek"]["api_key_source"] == "environment"
+    assert by_id["deepseek"]["key_origin"] == "environment"
     assert by_id["deepseek"]["api_key_masked"] == "••••••••0001"
     assert by_id["deepseek"]["configured"] is True
-    assert by_id["openrouter"]["api_key_source"] == "environment"
+    assert by_id["openrouter"]["key_origin"] == "environment"
     assert by_id["xai"]["has_api_key"] is False
     assert store.get_effective("deepseek").api_key == "fake-key-00000001"
     assert store.get_effective("openrouter").api_key == "fake-key-00000002"
@@ -146,7 +146,7 @@ def test_config_key_overrides_env_and_clear_falls_back_to_env(tmp_path: Path):
 
     info = store.update("deepseek", clear_api_key=True)
     assert info["has_api_key"] is True
-    assert info["api_key_source"] == "environment"
+    assert info["key_origin"] == "environment"
     assert info["api_key_masked"] == "••••••••0003"
     assert store.get_effective("deepseek").api_key == "fake-key-00000003"
     assert SECRET not in store.path.read_text(encoding="utf-8")
@@ -198,9 +198,9 @@ def test_onboarding_flag_defaults_false_and_persists(tmp_path: Path):
 def test_updating_environment_source_requires_override_but_public_state_stays_masked(tmp_path):
     store = make_store(tmp_path, env={"XAI_API_KEY": "fake-key-00000005"})
     info = store.public_state()["providers"][2]
-    assert info["api_key_source"] == "environment"
+    assert info["key_origin"] == "environment"
     override = store.update("xai", api_key="fake-key-00000006")
-    assert override["api_key_source"] == "config"
+    assert override["key_origin"] == "config"
     assert override["api_key_masked"].endswith("0006")
 
 

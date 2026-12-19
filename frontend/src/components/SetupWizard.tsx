@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { ProvidersState, SetupState, TestProviderResponse } from '../types';
 import { api } from '../lib/api';
+import { keyOriginSourceLabel } from '../lib/keyOrigin';
 import { cn } from '../lib/utils';
 import { useToast } from './Toasts';
 import { BrandMark } from './Header';
@@ -280,10 +281,7 @@ export function SetupWizard({
   const usableKey =
     selectedProvider.has_api_key || !selectedProvider.api_key_required || Boolean(keyDraft.trim());
   const canSaveConnect = Boolean(modelDraft.trim()) && usableKey && !busy;
-  const keySourceLabel =
-    selectedProvider.api_key_source === 'environment'
-      ? `Loaded from ${selectedProvider.env_vars[0] || 'the environment'}`
-      : 'Saved in the local config file (0600)';
+  const keySourceLabel = keyOriginSourceLabel(selectedProvider);
   const activeProvider =
     providers.providers.find((provider) => provider.active) || selectedProvider;
 

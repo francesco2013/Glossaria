@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { ProviderInfo, ProvidersState, TestProviderResponse } from '../types';
 import { api } from '../lib/api';
+import { keyOriginMeta, keyOriginSourceLabel } from '../lib/keyOrigin';
 import { cn } from '../lib/utils';
 import { useToast } from './Toasts';
 import { Spinner } from './ui';
@@ -233,7 +234,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
       setEditingKey(false);
       setTestResult(null);
       const updated = next.providers.find((item) => item.id === provider.id);
-      if (updated?.has_api_key && updated.api_key_source === 'environment') {
+      if (updated?.has_api_key && keyOriginMeta(updated.key_origin).fromEnvironment) {
         toast({
           kind: 'info',
           title: 'Saved key removed',
@@ -289,12 +290,8 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
     setTestResult(null);
   }
 
-  const keySourceLabel =
-    provider.api_key_source === 'environment'
-      ? `Loaded from ${provider.env_vars[0] || 'the environment'}`
-      : provider.api_key_source === 'config'
-        ? 'Saved in local config (0600)'
-        : '';
+  const keyOrigin = keyOriginMeta(provider.key_origin);
+  const keySourceLabel = keyOriginSourceLabel(provider);
 
   return (
     <section className={cn('card overflow-hidden transition-colors', active && 'border-accent/40')}>
@@ -443,9 +440,9 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
                 <p className="mt-1 text-[10px] text-faint">{keySourceLabel}</p>
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   <button type="button" className="btn btn-secondary btn-xs" onClick={startKeyEdit} disabled={busy}>
-                    {provider.api_key_source === 'environment' ? 'Override key' : 'Replace key'}
+                    {keyOrigin.editLabel}
                   </button>
-                  {provider.api_key_source === 'config' ? (
+                  {keyOrigin.canClear ? (
                     <button
                       type="button"
                       className="btn btn-ghost btn-xs px-2 text-faint hover:text-danger"

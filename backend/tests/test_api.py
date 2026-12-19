@@ -271,7 +271,7 @@ def test_provider_endpoints_mask_keys_and_never_return_them(api_client: TestClie
     assert SECRET not in api_client.get("/api/providers").text
     deepseek = next(provider for provider in initial["providers"] if provider["id"] == "deepseek")
     assert deepseek["has_api_key"] is True  # from the environment
-    assert deepseek["api_key_source"] == "environment"
+    assert deepseek["key_origin"] == "environment"
     assert deepseek["api_key_masked"].endswith(SECRET[-4:])
     assert mock_provider.models_calls == 0  # no outbound calls just from listing providers
 
@@ -283,7 +283,7 @@ def test_provider_endpoints_mask_keys_and_never_return_them(api_client: TestClie
     assert "sk-saved-secret-key-55556666" not in saved.text
     info = next(provider for provider in saved.json()["providers"] if provider["id"] == "deepseek")
     assert info["api_key_masked"] == "••••••••6666"
-    assert info["api_key_source"] == "config"
+    assert info["key_origin"] == "config"
     assert info["model"] == "deepseek-reasoner"
     assert info["configured"] is True
     # The local config contains the key, and it is only readable by the owner.
@@ -317,7 +317,7 @@ def test_provider_endpoints_mask_keys_and_never_return_them(api_client: TestClie
     cleared = api_client.put("/api/providers/deepseek", json={"clear_api_key": True})
     assert cleared.status_code == 200
     info = next(provider for provider in cleared.json()["providers"] if provider["id"] == "deepseek")
-    assert info["api_key_source"] == "environment"  # falls back to the env key
+    assert info["key_origin"] == "environment"  # falls back to the env key
     assert info["has_api_key"] is True
     assert "sk-saved-secret-key-55556666" not in config_path.read_text(encoding="utf-8")
 

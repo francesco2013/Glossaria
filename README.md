@@ -114,9 +114,14 @@ RapidOCR + ONNX Runtime are installed from `backend/requirements.txt` and ship w
 
 Set `GLOSSARIA_HOST` / `GLOSSARIA_PORT` to change the bind address, and optionally copy `.env.example` to `.env` for data-dir, OCR, CORS, or provider-key configuration (`.env` is gitignored). By default, config and history live in `backend/data/`; set `GLOSSARIA_DATA_DIR` to move them.
 
+The built UI uses relative asset and API URLs, so it can be served under a subpath such as `/glossaria/`. Configure the reverse proxy to strip that prefix when forwarding to Glossaria's backend.
+
 **Tests**
 
 ```bash
+# install runtime and pinned test tooling
+.venv/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+
 cd backend
 ../.venv/bin/pytest -q        # 109 tests
 

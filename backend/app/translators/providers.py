@@ -340,7 +340,7 @@ class ProviderStore:
             "model": effective.model,
             "has_api_key": bool(effective.api_key),
             "api_key_masked": mask_key(effective.api_key),
-            "api_key_source": effective.key_source,
+            "key_origin": effective.key_source,
             "configured": key_ok,
             "active": provider_id == self.active_provider_id(),
         }

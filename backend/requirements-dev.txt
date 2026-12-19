@@ -1,3 +1,7 @@
--r requirements.txt
-pytest>=8.0
-pytest-asyncio>=0.23
+# Dev/test tools only. Runtime packages live in requirements.txt and are not
+# duplicated here, so scanners do not report the same CVEs twice. Install both
+# for development: pip install -r requirements.txt -r requirements-dev.txt
+# httpx is also a runtime dependency (pinned in requirements.txt); TestClient
+# uses it but it is intentionally not repeated in this file.
+pytest==9.2.0
+pytest-asyncio==1.5.0

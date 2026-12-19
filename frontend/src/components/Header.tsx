@@ -1,6 +1,7 @@
 import { ChevronDown, Languages, Moon, PanelLeft, Sun } from 'lucide-react';
 import type { ProvidersState } from '../types';
 import type { Theme } from '../lib/storage';
+import { keyOriginMeta } from '../lib/keyOrigin';
 import { cn } from '../lib/utils';
 
 interface HeaderProps {
@@ -64,7 +65,7 @@ export function Header({ providers, theme, onToggleTheme, onToggleSidebar, onOpe
           <span
             className={cn(
               'h-1.5 w-1.5 shrink-0 rounded-full',
-              !configured ? 'bg-warning' : active?.api_key_source === 'config' ? 'bg-success' : 'bg-accent',
+              !configured ? 'bg-warning' : keyOriginMeta(active?.key_origin).dotClass,
             )}
             aria-hidden="true"
           />

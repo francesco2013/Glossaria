@@ -101,21 +101,21 @@ function jsonInit(method: string, payload: unknown): RequestInit {
 
 export const api = {
   async getProviders(): Promise<ProvidersState> {
-    return requestJson<ProvidersState>('/api/providers');
+    return requestJson<ProvidersState>('api/providers');
   },
 
   async getSetup(): Promise<SetupState> {
-    return requestJson<SetupState>('/api/setup');
+    return requestJson<SetupState>('api/setup');
   },
 
   async completeSetup(): Promise<SetupState> {
-    return requestJson<SetupState>('/api/setup/complete', { method: 'POST' });
+    return requestJson<SetupState>('api/setup/complete', { method: 'POST' });
   },
 
   async getCatalog(): Promise<Catalog> {
     const [languagesResponse, formatsResponse] = await Promise.all([
-      requestJson<{ languages: Language[]; styles: StyleOption[] }>('/api/languages'),
-      requestJson<FormatsCatalog>('/api/formats'),
+      requestJson<{ languages: Language[]; styles: StyleOption[] }>('api/languages'),
+      requestJson<FormatsCatalog>('api/formats'),
     ]);
     return {
       languages: languagesResponse.languages,
@@ -130,11 +130,11 @@ export const api = {
     providerId: string,
     payload: { base_url?: string; model?: string; api_key?: string; clear_api_key?: boolean },
   ): Promise<ProvidersState> {
-    return requestJson<ProvidersState>(`/api/providers/${providerId}`, jsonInit('PUT', payload));
+    return requestJson<ProvidersState>(`api/providers/${providerId}`, jsonInit('PUT', payload));
   },
 
   async activateProvider(providerId: string): Promise<ProvidersState> {
-    return requestJson<ProvidersState>(`/api/providers/${providerId}/activate`, {
+    return requestJson<ProvidersState>(`api/providers/${providerId}/activate`, {
       method: 'POST',
     });
   },
@@ -143,65 +143,65 @@ export const api = {
     providerId: string,
     payload: { base_url?: string; model?: string; api_key?: string },
   ): Promise<TestProviderResponse> {
-    return requestJson<TestProviderResponse>(`/api/providers/${providerId}/test`, jsonInit('POST', payload));
+    return requestJson<TestProviderResponse>(`api/providers/${providerId}/test`, jsonInit('POST', payload));
   },
 
   async fetchModels(
     providerId: string,
     payload: { base_url?: string; model?: string; api_key?: string },
   ): Promise<ModelListResponse> {
-    return requestJson<ModelListResponse>(`/api/providers/${providerId}/models`, jsonInit('POST', payload));
+    return requestJson<ModelListResponse>(`api/providers/${providerId}/models`, jsonInit('POST', payload));
   },
 
   async parseFile(file: File): Promise<ParsedDocument> {
     const form = new FormData();
     form.append('file', file);
-    return requestJson<ParsedDocument>('/api/parse', { method: 'POST', body: form });
+    return requestJson<ParsedDocument>('api/parse', { method: 'POST', body: form });
   },
 
   async parseText(text: string, formatHint: 'auto' | 'txt' | 'md' = 'auto'): Promise<ParsedDocument> {
     const form = new FormData();
     form.append('text', text);
     form.append('format_hint', formatHint);
-    return requestJson<ParsedDocument>('/api/parse', { method: 'POST', body: form });
+    return requestJson<ParsedDocument>('api/parse', { method: 'POST', body: form });
   },
 
   async createJob(document: ParsedDocument, settings: TranslationSettings): Promise<JobSummary> {
-    return requestJson<JobSummary>('/api/jobs', jsonInit('POST', { document, settings }));
+    return requestJson<JobSummary>('api/jobs', jsonInit('POST', { document, settings }));
   },
 
   async getJob(jobId: string): Promise<JobSummary> {
-    return requestJson<JobSummary>(`/api/jobs/${jobId}`);
+    return requestJson<JobSummary>(`api/jobs/${jobId}`);
   },
 
   async cancelJob(jobId: string): Promise<JobSummary> {
-    return requestJson<JobSummary>(`/api/jobs/${jobId}/cancel`, { method: 'POST' });
+    return requestJson<JobSummary>(`api/jobs/${jobId}/cancel`, { method: 'POST' });
   },
 
   async retryJob(jobId: string, blockIndices?: number[]): Promise<JobSummary> {
     const payload = blockIndices ? { block_indices: blockIndices } : {};
-    return requestJson<JobSummary>(`/api/jobs/${jobId}/retry`, jsonInit('POST', payload));
+    return requestJson<JobSummary>(`api/jobs/${jobId}/retry`, jsonInit('POST', payload));
   },
 
   async listHistory(query = '', limit = 40, offset = 0): Promise<HistoryListResponse> {
     const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (query.trim()) params.set('q', query.trim());
-    return requestJson<HistoryListResponse>(`/api/history?${params.toString()}`);
+    return requestJson<HistoryListResponse>(`api/history?${params.toString()}`);
   },
 
   async getHistory(recordId: string): Promise<HistoryRecord> {
-    return requestJson<HistoryRecord>(`/api/history/${recordId}`);
+    return requestJson<HistoryRecord>(`api/history/${recordId}`);
   },
 
   async patchHistory(
     recordId: string,
     payload: { output_blocks?: OutputBlock[]; title?: string },
   ): Promise<{ ok: boolean; id: string; title: string; status: string; updated_at: string }> {
-    return requestJson(`/api/history/${recordId}`, jsonInit('PATCH', payload));
+    return requestJson(`api/history/${recordId}`, jsonInit('PATCH', payload));
   },
 
   async deleteHistory(recordId: string): Promise<{ ok: boolean; id: string }> {
-    return requestJson(`/api/history/${recordId}`, { method: 'DELETE' });
+    return requestJson(`api/history/${recordId}`, { method: 'DELETE' });
   },
 
   async exportDocument(payload: {
@@ -213,7 +213,7 @@ export const api = {
   }): Promise<{ blob: Blob; filename: string }> {
     let response: Response;
     try {
-      response = await fetch('/api/export', jsonInit('POST', payload));
+      response = await fetch('api/export', jsonInit('POST', payload));
     } catch {
       throw new ApiError('Could not reach the Glossaria backend. Is the server running?', 0);
     }
@@ -233,7 +233,7 @@ export const api = {
 };
 
 export function jobEventsUrl(jobId: string, after = 0): string {
-  return `/api/jobs/${encodeURIComponent(jobId)}/events?after=${Math.max(0, Math.floor(after))}`;
+  return `api/jobs/${encodeURIComponent(jobId)}/events?after=${Math.max(0, Math.floor(after))}`;
 }
 
 export function exportFormatsFor(catalog: Catalog | null): ExportFormat[] {
