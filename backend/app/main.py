@@ -81,6 +81,17 @@ def create_app(
     providers = provider_store or ProviderStore(get_config_path())
     manager = JobManager(history, providers)
 
+    def _setup_state() -> dict[str, Any]:
+        """First-run guide state plus the exact local paths used for storage."""
+        config_path = Path(providers.path).resolve()
+        database_path = Path(history.path).resolve()
+        return {
+            "completed": providers.is_onboarding_complete(),
+            "data_dir": str(config_path.parent),
+            "config_file": str(config_path),
+            "database_file": str(database_path),
+        }
+
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         try:
@@ -167,6 +178,24 @@ def create_app(
             "registered_parsers": registered_formats(),
             "registered_exporters": available_exporters(),
         }
+
+    # ------------------------------------------------------------------
+    # First-run setup guide
+    # ------------------------------------------------------------------
+    @application.get("/api/setup")
+    async def get_setup() -> dict[str, Any]:
+        return _setup_state()
+
+    @application.post("/api/setup/complete")
+    async def complete_setup() -> dict[str, Any]:
+        try:
+            providers.set_onboarding_complete(True)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail="Could not save the setup state to the local configuration file.",
+            ) from exc
+        return _setup_state()
 
     # ------------------------------------------------------------------
     # Parsing

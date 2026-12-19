@@ -183,7 +183,12 @@ class ProviderStore:
 
     # -- internal state -------------------------------------------------
     def _default_state(self) -> dict[str, Any]:
-        return {"version": 1, "active_provider": "deepseek", "providers": {}}
+        return {
+            "version": 1,
+            "active_provider": "deepseek",
+            "providers": {},
+            "onboarding_completed": False,
+        }
 
     def _load(self) -> None:
         if self._loaded:
@@ -222,6 +227,7 @@ class ProviderStore:
             if raw.get("active_provider") in PRESETS
             else "deepseek",
             "providers": providers,
+            "onboarding_completed": bool(raw.get("onboarding_completed", False)),
         }
         # Permissions are tightened on load in case the file was created elsewhere.
         try:
@@ -295,6 +301,17 @@ class ProviderStore:
         active = self._state.get("active_provider")
         return active if active in PRESETS else "deepseek"
 
+    def is_onboarding_complete(self) -> bool:
+        self._load()
+        return bool(self._state.get("onboarding_completed", False))
+
+    def set_onboarding_complete(self, complete: bool = True) -> bool:
+        """Persist whether the first-run setup guide has been finished or skipped."""
+        self._load()
+        self._state["onboarding_completed"] = bool(complete)
+        self._save()
+        return bool(self._state["onboarding_completed"])
+
     def get_effective(self, provider_id: str) -> EffectiveProvider:
         preset = PRESETS.get(provider_id)
         if not preset:
@@ -334,6 +351,7 @@ class ProviderStore:
             "active_provider": active_id,
             "providers": [self.public_provider(pid) for pid in PROVIDER_ORDER],
             "config_warning": self._load_error,
+            "onboarding_completed": self.is_onboarding_complete(),
         }
 
     # -- mutations ------------------------------------------------------

@@ -41,7 +41,7 @@ Prerequisites: **Python 3.11+** (tested on 3.13), **Node.js 18+ / npm** for the 
 # open http://127.0.0.1:8000
 ```
 
-`start.sh` is the single startup path. On first run it creates `.venv`, installs `backend/requirements.txt`, installs frontend packages (`npm ci`), builds the React app, then serves the API and built UI from one Uvicorn process. Later runs skip work that is already up to date. Set `GLOSSARIA_HOST` / `GLOSSARIA_PORT` to change the bind address, and optionally copy `.env.example` to `.env` for environment configuration (`.env` is gitignored).
+`start.sh` is the single startup path. On first run it creates `.venv`, installs `backend/requirements.txt`, installs frontend packages (`npm ci`), builds the React app, then serves the API and built UI from one Uvicorn process. Later runs skip work that is already up to date. Set `GLOSSARIA_HOST` / `GLOSSARIA_PORT` to change the bind address, and optionally copy `.env.example` to `.env` for environment configuration (`.env` is gitignored). The first browser visit opens the five-step setup guide automatically; see [First-run setup guide](#first-run-setup-guide).
 
 **PDF export system dependency (WeasyPrint):**
 
@@ -57,9 +57,25 @@ Everything except PDF export works without Pango; if WeasyPrint cannot load, cho
 - **Optional wider language coverage:** install the Tesseract binary and `pytesseract` into `.venv`. When both are present, Glossaria prefers Tesseract. Set the language packs with `GLOSSARIA_OCR_LANGS` (default `eng`, e.g. `eng+deu+fra`). On Debian/Ubuntu: `sudo apt-get install tesseract-ocr tesseract-ocr-deu`, then `.venv/bin/pip install pytesseract`.
 - Scanned pages that cannot be read are never silently skipped: the page's warnings appear in the document header, and an image-only file with no OCR engine returns a clear error.
 
+## First-run setup guide
+
+The first time Glossaria starts on a machine, it shows a guided setup over the workspace instead of dropping you straight onto an empty home screen. The guide has five short steps:
+
+1. **Welcome** — what Glossaria does and how the next steps work.
+2. **Engine** — choose DeepSeek, OpenRouter, xAI, or Custom / Local (Ollama, LM Studio, vLLM, gateway).
+3. **Connect** — enter the API key and optionally adjust the model or custom base URL, test the connection, and save. The key goes straight to the local `0600` config file and is cleared from the page’s draft state.
+4. **Your data** — shows the exact local paths for the data folder, provider config/keys file, and SQLite history, with a note on what is *not* written to disk.
+5. **Ready** — confirms the active engine and offers a first action: try the bundled sample, open a file, or paste text.
+
+![First-run setup wizard welcome step](docs/screenshots/setup-welcome.png)
+
+![First-run setup wizard data-location step](docs/screenshots/setup-privacy.png)
+
+You can skip the guide with **Skip setup** (or close it when reopening it later). Finishing or skipping writes `onboarding_completed` into the local `config.json`, so the guide does not return on the next launch. To reopen it at any time, go to **Providers → Open the step-by-step setup guide**. Deleting the data folder (or removing that flag) resets first-run state and the guide will appear again.
+
 ## Setting up providers and keys
 
-Open **Providers** in the sidebar (or click the provider badge in the header).
+Open **Providers** in the sidebar (or click the provider badge in the header). The first-run guide walks through the same fields; this panel is the permanent home for switching providers, replacing or clearing keys, refreshing model lists, and running connection checks.
 
 | Provider | Base URL | Suggested models | Key needed |
 | --- | --- | --- | --- |
@@ -134,7 +150,7 @@ Glossaria/
 │   │   ├── translators/          # providers.py, chunker.py, prompts.py, engine.py
 │   │   ├── services/             # jobs.py (async jobs + SSE), history.py (SQLite)
 │   │   └── exporters/            # registry + text_formats, html_formats, docx_format, office_formats, subtitles, json_format
-│   ├── tests/                    # 102 pytest tests
+│   ├── tests/                    # 104 pytest tests
 │   ├── requirements.txt
 │   └── requirements-dev.txt
 ├── frontend/
@@ -163,6 +179,7 @@ Useful if you want to script Glossaria. Interactive docs are at `/docs` while th
 | `GET /api/history?q=&limit=&offset=` | Search saved translations by title/source/translation |
 | `GET/PATCH/DELETE /api/history/{id}` | Reopen, auto-save inline edits/title, delete |
 | `POST /api/export` | `{format, document, output_blocks, title, target_language}` → file download |
+| `GET /api/setup`, `POST /api/setup/complete` | First-run guide state and local storage paths; mark setup finished/skipped (persisted in config) |
 | `GET /api/health`, `/api/languages`, `/api/formats` | Service status and catalogs |
 
 ## Development and tests
@@ -183,7 +200,7 @@ npm run dev            # http://localhost:5173
 cd backend && pytest -q
 ```
 
-The test suite (102 tests) covers every parser including generated PDF/DOCX/ODT/PPTX/XLSX/EPUB fixtures and mocked OCR, the structure-preserving chunker (tables split only between rows, code excluded, context bounds, retries), provider config validation and `0600` persistence, key masking/redaction and mocked HTTP calls, all exporters, API/job integration with a mocked provider (SSE flow, partial errors, retry-block, cancel, export, history search/edit/delete), and telemetry suppression. Useful environment knobs: `GLOSSARIA_DATA_DIR`, `GLOSSARIA_MAX_UPLOAD_MB` (default 40), `GLOSSARIA_MAX_TEXT_CHARS` (default 2,000,000), `GLOSSARIA_OCR_LANGS`, `GLOSSARIA_CORS_ORIGINS`.
+The test suite (104 tests) covers every parser including generated PDF/DOCX/ODT/PPTX/XLSX/EPUB fixtures and mocked OCR, the structure-preserving chunker (tables split only between rows, code excluded, context bounds, retries), provider config validation and `0600` persistence, key masking/redaction and mocked HTTP calls, all exporters, API/job integration with a mocked provider (SSE flow, partial errors, retry-block, cancel, export, history search/edit/delete), first-run setup state persistence, and telemetry suppression. Useful environment knobs: `GLOSSARIA_DATA_DIR`, `GLOSSARIA_MAX_UPLOAD_MB` (default 40), `GLOSSARIA_MAX_TEXT_CHARS` (default 2,000,000), `GLOSSARIA_OCR_LANGS`, `GLOSSARIA_CORS_ORIGINS`.
 
 ## Telemetry and network access
 
@@ -194,6 +211,20 @@ Glossaria contacts only the translation provider you configure and the package r
 - **Dependency review:** RapidOCR ships **no telemetry or version-check code**. Its only network code is the model downloader (`rapidocr/utils/download_file.py`, via `requests`), which runs only when a required local model file is missing; the installed wheel bundles the OCR models under `rapidocr/models/`. A source review of the remaining entries in `backend/requirements.txt` found no phone-home or update-check paths in normal use. ONNX Runtime itself is still used locally for OCR inference; only its telemetry is disabled.
 - **Tests:** `backend/tests/test_telemetry.py` asserts the environment guards and verifies that `disable_telemetry_events()` is invoked before the RapidOCR engine object is constructed.
 
+## Where Glossaria stores its data
+
+Glossaria is local-first. By default everything lives in **`backend/data/`** inside the project folder — on this machine that is `/data/code/Glossaria/backend/data`. Set `GLOSSARIA_DATA_DIR` to move it. The first-run guide’s **Your data** step and the setup API report the resolved paths actually in use, so you never have to guess.
+
+| What | Location (default) | Notes |
+| --- | --- | --- |
+| Provider config & saved API keys | `backend/data/config.json` | Directory `0700`, file `0600`, gitignored. Holds provider base URLs/models, the active provider, the `onboarding_completed` setup flag, and keys saved through the UI. Keys supplied through environment variables are not written here. The API only ever returns a mask. |
+| Translation history | `backend/data/glossaria.sqlite3` (+ `-wal`/`-shm` sidecars) | SQLite database with parsed source documents, translated output blocks, language/style settings, job state, and searchable text. No API keys are stored in it. |
+| Uploaded documents | Not written to the data folder | Uploads are parsed in memory for the active request. Extracted text and translations are stored in the history database when you translate. |
+| Exports | Not stored by Glossaria | Generated on demand and sent to your browser as a download. |
+| Browser preferences | This browser’s `localStorage` | Theme (`glossaria:theme`), default languages/style (`glossaria:prefs`), and glossary terms (`glossaria:glossary`). No API keys. |
+
+To back up or reset, stop the app and copy or remove the data folder (or your `GLOSSARIA_DATA_DIR`). Removing it also clears the first-run flag, so the setup guide will appear again on the next start. Exports already downloaded and browser preferences are not affected by clearing the data folder.
+
 ## Limitations and notes
 
 - **Local-first, not multi-user.** The default bind is `127.0.0.1`. If you expose it on a network (`GLOSSARIA_HOST=0.0.0.0` or a reverse proxy), add your own authentication: anyone who can reach the API can use saved keys, start translations, and read history. Do not expose it directly to the internet.
@@ -202,5 +233,5 @@ Glossaria contacts only the translation provider you configure and the package r
 - **Inline formatting is flattened.** Bold/italic/links inside paragraphs become text; block structure, tables, lists, code, and timestamps are preserved. Code blocks stay verbatim and are intentionally not translated (even comments).
 - **PDF fonts:** WeasyPrint uses fonts installed on the machine; complex-script shaping depends on system font coverage (Pango handles shaping). If a target script has no installed font, the PDF may show fallback glyphs while DOCX/HTML/TXT exports remain intact.
 - **Long documents:** progress is streamed per chunk/block (not token-by-token), and a provider call can take up to ~4 minutes. Large spreadsheets/CSVs have explicit row caps with warnings. Config defaults are 2,800 source characters per chunk and 700 characters of neighbor context; the API accepts `chunk_chars` (400–12,000) and `context_chars` (0–3,000) in `settings` if you want to tune them programmatically.
-- **History is plain local content.** Source and translated text are stored in SQLite so search works. Clearing `backend/data` (or your `GLOSSARIA_DATA_DIR`) removes history, config, and keys — back it up if you care about saved translations.
+- **History is plain local content.** Source and translated text are stored in SQLite so search works. Clearing `backend/data` (or your `GLOSSARIA_DATA_DIR`) removes history, config, keys, and the first-run setup flag — back it up if you care about saved translations.
 - **Test Connection consumes a small request** against the selected provider/model. It never logs or echoes the key.

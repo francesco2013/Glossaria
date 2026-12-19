@@ -171,6 +171,30 @@ def test_settings_persist_across_store_instances(tmp_path: Path):
     assert custom.model == "qwen2.5"
 
 
+def test_onboarding_flag_defaults_false_and_persists(tmp_path: Path):
+    store = make_store(tmp_path, env={})
+    assert store.is_onboarding_complete() is False
+    assert store.public_state()["onboarding_completed"] is False
+
+    store.update("deepseek", api_key=SECRET, model="deepseek-chat")
+    assert store.set_onboarding_complete(True) is True
+    assert store.is_onboarding_complete() is True
+    assert store.public_state()["onboarding_completed"] is True
+
+    # A provider update must not wipe the completed-setup flag.
+    store.update("deepseek", model="deepseek-reasoner")
+    reloaded = make_store(tmp_path, env={})
+    assert reloaded.is_onboarding_complete() is True
+    assert reloaded.public_state()["onboarding_completed"] is True
+    raw = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert raw["onboarding_completed"] is True
+    # The public/API-visible state still never exposes the raw key.
+    assert SECRET not in json.dumps(reloaded.public_state())
+
+    assert reloaded.set_onboarding_complete(False) is False
+    assert make_store(tmp_path, env={}).is_onboarding_complete() is False
+
+
 def test_updating_environment_source_requires_override_but_public_state_stays_masked(tmp_path):
     store = make_store(tmp_path, env={"XAI_API_KEY": "fake-key-00000005"})
     info = store.public_state()["providers"][2]

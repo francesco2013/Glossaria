@@ -16,6 +16,7 @@ import type {
   ParsedDocument,
   Prefs,
   ProvidersState,
+  SetupState,
   SidebarTab,
 } from './types';
 import { api, jobEventsUrl, PREF_DEFAULTS } from './lib/api';
@@ -36,6 +37,8 @@ import { EmptyState } from './components/EmptyState';
 import { Workspace } from './components/Workspace';
 import type { JobProgress } from './components/Workspace';
 import { PasteModal } from './components/PasteModal';
+import { SetupWizard } from './components/SetupWizard';
+import type { SetupAction } from './components/SetupWizard';
 import { useToast } from './components/Toasts';
 import { ConfirmDialog, Spinner } from './components/ui';
 
@@ -119,6 +122,8 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
   const [appReady, setAppReady] = useState(false);
+  const [setup, setSetup] = useState<SetupState | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const [glossary, setGlossary] = useState<GlossaryTerm[]>(() => loadGlossary());
   const [prefs, setPrefs] = useState<Prefs>({ ...PREF_DEFAULTS });
@@ -234,11 +239,18 @@ export default function App() {
     setBooting(true);
     setBootError(null);
     setAppReady(false);
+    setWizardOpen(false);
     try {
-      const [providerState, nextCatalog] = await Promise.all([api.getProviders(), api.getCatalog()]);
+      const [providerState, nextCatalog, nextSetup] = await Promise.all([
+        api.getProviders(),
+        api.getCatalog(),
+        api.getSetup(),
+      ]);
       setProviders(providerState);
       setCatalog(nextCatalog);
+      setSetup(nextSetup);
       setPrefs(loadPrefs(nextCatalog.languages));
+      setWizardOpen(!nextSetup.completed);
       setAppReady(true);
     } catch (error) {
       setBootError(errorMessage(error));
@@ -652,6 +664,17 @@ export default function App() {
     }
   }, [installDocument, toast]);
 
+  const handleSetupFinished = useCallback(
+    (action: SetupAction) => {
+      setWizardOpen(false);
+      setSidebarOpen(false);
+      if (action === 'sample') void handleSample();
+      else if (action === 'file') fileInputRef.current?.click();
+      else if (action === 'paste') setPasteOpen(true);
+    },
+    [handleSample],
+  );
+
   const handleFileInput = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0];
@@ -673,6 +696,11 @@ export default function App() {
     setSidebarTab('glossary');
     if (!isDesktop) setSidebarOpen(true);
   }, [isDesktop]);
+
+  const openSetupGuide = useCallback(() => {
+    setSidebarOpen(false);
+    setWizardOpen(true);
+  }, []);
 
   const openPaste = useCallback(() => setPasteOpen(true), []);
 
@@ -1057,7 +1085,7 @@ export default function App() {
     if (bootError) return <BootErrorScreen message={bootError} onRetry={() => void boot()} />;
     return <BootScreen />;
   }
-  if (!providers || !catalog) return <BootScreen />;
+  if (!providers || !catalog || !setup) return <BootScreen />;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
@@ -1081,6 +1109,7 @@ export default function App() {
               onGlossaryChange={setGlossary}
               history={sidebarHistory}
               languages={catalog.languages}
+              onOpenSetup={openSetupGuide}
             />
           </div>
         ) : null}
@@ -1146,6 +1175,7 @@ export default function App() {
                   onGlossaryChange={setGlossary}
                   history={sidebarHistory}
                   languages={catalog.languages}
+                  onOpenSetup={openSetupGuide}
                   onClose={() => setSidebarOpen(false)}
                 />
               ) : null}
@@ -1211,6 +1241,18 @@ export default function App() {
         }}
         onConfirm={() => void confirmDelete()}
       />
+
+      {wizardOpen ? (
+        <SetupWizard
+          providers={providers}
+          setup={setup}
+          hasDocument={doc !== null}
+          firstRun={!setup.completed}
+          onProvidersChange={setProviders}
+          onSetupChange={setSetup}
+          onFinished={handleSetupFinished}
+        />
+      ) : null}
     </div>
   );
 }

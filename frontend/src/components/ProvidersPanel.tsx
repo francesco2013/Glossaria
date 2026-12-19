@@ -10,6 +10,7 @@ import {
   PlugZap,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import type { ProviderInfo, ProvidersState, TestProviderResponse } from '../types';
@@ -21,6 +22,7 @@ import { Spinner } from './ui';
 interface ProvidersPanelProps {
   state: ProvidersState;
   onChange: (next: ProvidersState) => void;
+  onOpenSetup?: () => void;
 }
 
 function errorText(error: unknown): string {
@@ -28,7 +30,7 @@ function errorText(error: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
-export function ProvidersPanel({ state, onChange }: ProvidersPanelProps) {
+export function ProvidersPanel({ state, onChange, onOpenSetup }: ProvidersPanelProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([state.active_provider]));
 
   useEffect(() => {
@@ -95,6 +97,17 @@ export function ProvidersPanel({ state, onChange }: ProvidersPanelProps) {
             keys never enter history, exports, or logs.
           </p>
         </div>
+
+        {onOpenSetup ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm mt-3 w-full"
+            onClick={onOpenSetup}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Open the step-by-step setup guide
+          </button>
+        ) : null}
       </div>
     </div>
   );

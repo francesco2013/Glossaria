@@ -136,6 +136,14 @@ export interface ProvidersState {
   active_provider: string;
   providers: ProviderInfo[];
   config_warning?: string | null;
+  onboarding_completed?: boolean;
+}
+
+export interface SetupState {
+  completed: boolean;
+  data_dir: string;
+  config_file: string;
+  database_file: string;
 }
 
 export type JobStatus = 'idle' | 'running' | 'completed' | 'partial' | 'cancelled' | 'error';

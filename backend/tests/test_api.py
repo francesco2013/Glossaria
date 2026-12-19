@@ -170,6 +170,39 @@ def test_health_languages_and_formats(api_client: TestClient):
 
 
 # ---------------------------------------------------------------------------
+# First-run setup
+# ---------------------------------------------------------------------------
+
+
+def test_setup_guide_state_and_completion_are_persisted(api_client: TestClient, tmp_path: Path):
+    initial = api_client.get("/api/setup")
+    assert initial.status_code == 200
+    state = initial.json()
+    assert state["completed"] is False
+    assert state["data_dir"] == str(tmp_path.resolve())
+    assert state["config_file"] == str((tmp_path / "config.json").resolve())
+    assert state["database_file"] == str((tmp_path / "glossaria.sqlite3").resolve())
+
+    completed = api_client.post("/api/setup/complete")
+    assert completed.status_code == 200
+    assert completed.json()["completed"] is True
+    assert completed.json()["data_dir"] == state["data_dir"]
+    # Completion is persisted on disk and survives provider updates.
+    api_client.put("/api/providers/deepseek", json={"model": "deepseek-reasoner"})
+    assert api_client.get("/api/setup").json()["completed"] is True
+    assert api_client.get("/api/providers").json()["onboarding_completed"] is True
+    raw = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert raw["onboarding_completed"] is True
+    # Completing setup is idempotent and never returns a saved API key.
+    api_client.put("/api/providers/deepseek", json={"api_key": SECRET})
+    again = api_client.post("/api/setup/complete")
+    assert again.status_code == 200
+    assert again.json()["completed"] is True
+    assert SECRET not in again.text
+    assert SECRET not in api_client.get("/api/setup").text
+
+
+# ---------------------------------------------------------------------------
 # Parsing endpoint
 # ---------------------------------------------------------------------------
 

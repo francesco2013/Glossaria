@@ -11,6 +11,7 @@ import type {
   ParsedDocument,
   Prefs,
   ProvidersState,
+  SetupState,
   StyleOption,
   TestProviderResponse,
   TranslationSettings,
@@ -101,6 +102,14 @@ function jsonInit(method: string, payload: unknown): RequestInit {
 export const api = {
   async getProviders(): Promise<ProvidersState> {
     return requestJson<ProvidersState>('/api/providers');
+  },
+
+  async getSetup(): Promise<SetupState> {
+    return requestJson<SetupState>('/api/setup');
+  },
+
+  async completeSetup(): Promise<SetupState> {
+    return requestJson<SetupState>('/api/setup/complete', { method: 'POST' });
   },
 
   async getCatalog(): Promise<Catalog> {

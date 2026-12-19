@@ -30,6 +30,7 @@ interface SidebarProps {
     onRequestDelete: (item: HistoryItem) => void;
   };
   languages: Language[];
+  onOpenSetup?: () => void;
   onClose?: () => void;
 }
 
@@ -48,6 +49,7 @@ export function Sidebar({
   onGlossaryChange,
   history,
   languages,
+  onOpenSetup,
   onClose,
 }: SidebarProps) {
   return (
@@ -109,7 +111,9 @@ export function Sidebar({
           />
         ) : null}
         {tab === 'glossary' ? <GlossaryPanel terms={glossary} onChange={onGlossaryChange} /> : null}
-        {tab === 'providers' ? <ProvidersPanel state={providers} onChange={onProvidersChange} /> : null}
+        {tab === 'providers' ? (
+          <ProvidersPanel state={providers} onChange={onProvidersChange} onOpenSetup={onOpenSetup} />
+        ) : null}
       </div>
     </aside>
   );
