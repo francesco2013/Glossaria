@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+# Telemetry guard — this side-effect import must stay ahead of FastAPI, parsers,
+# RapidOCR, and ONNX Runtime. Importing ``app`` executes app/__init__.py, which
+# exports ORT_DISABLE_TELEMETRY and calls onnxruntime.disable_telemetry_events().
+from app import telemetry as _telemetry
+
+_telemetry.disable_onnxruntime_telemetry()
+
 import asyncio
+import inspect
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -83,11 +91,29 @@ def create_app(
             logger.exception("Could not mark interrupted translations")
         yield
 
+    # FastAPI >= 0.168 can auto-configure OpenTelemetry exporters from the
+    # environment (FASTAPI_OTEL_AUTO_CONFIGURE). Glossaria is local-first, so
+    # explicitly disable all of its optional telemetry, including auto-export,
+    # when the installed FastAPI supports the telemetry argument.
+    fastapi_telemetry_options: dict[str, Any] = {}
+    try:
+        if "telemetry" in inspect.signature(FastAPI).parameters:
+            fastapi_telemetry_options["telemetry"] = {
+                "tracing": False,
+                "metrics": False,
+                "logs": False,
+                "operation_spans": False,
+                "auto_configure": False,
+            }
+    except (TypeError, ValueError):
+        fastapi_telemetry_options = {}
+
     application = FastAPI(
         title="Glossaria",
         description="Local-first universal document parser and translator.",
         version=__version__,
         lifespan=lifespan,
+        **fastapi_telemetry_options,
     )
     application.state.history = history
     application.state.providers = providers

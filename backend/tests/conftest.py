@@ -6,6 +6,13 @@ import os
 import tempfile
 from pathlib import Path
 
+# Force ONNX Runtime's native telemetry off before any app/OCR module (and thus
+# before onnxruntime or rapidocr) can be imported by the test session. Assign
+# rather than setdefault so an inherited value cannot weaken the test suite.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+os.environ["DO_NOT_TRACK"] = "1"
+os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+
 # Keep the module-level FastAPI app away from the real backend/data directory.
 os.environ.setdefault("GLOSSARIA_DATA_DIR", tempfile.mkdtemp(prefix="glossaria-test-data-"))
 

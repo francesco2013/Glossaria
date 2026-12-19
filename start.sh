@@ -18,6 +18,19 @@ if [ -f "$ROOT/.env" ]; then
   set +a
 fi
 
+# Privacy: force these AFTER loading .env so a local file cannot switch
+# telemetry back on. ONNX Runtime's native 1DS client reads
+# ORT_DISABLE_TELEMETRY while onnxruntime is imported, so this must be exported
+# before any Python/OCR/ONNX Runtime process starts. The app also calls
+# onnxruntime.disable_telemetry_events() defensively at startup.
+export ORT_DISABLE_TELEMETRY=1
+export DO_NOT_TRACK=1
+export HF_HUB_DISABLE_TELEMETRY=1
+# Disable build-time update/version notifiers too (pip and npm).
+export PIP_DISABLE_PIP_VERSION_CHECK=1
+export NO_UPDATE_NOTIFIER=1
+export npm_config_update_notifier=false
+
 # ---------------------------------------------------------------------------
 # Backend environment
 # ---------------------------------------------------------------------------

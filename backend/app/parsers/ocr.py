@@ -7,14 +7,22 @@ Tesseract supports a much wider range of OCR languages.
 
 from __future__ import annotations
 
-import io
 import os
-import re
-import shutil
-import threading
-from typing import Any
 
-from app.parsers.base import ParserError
+# ONNX Runtime telemetry guard. Keep these lines ahead of every other import in
+# this module: ``rapidocr`` must never be loaded before telemetry is disabled.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+from app.telemetry import disable_onnxruntime_telemetry as _disable_onnxruntime_telemetry  # noqa: E402
+
+_disable_onnxruntime_telemetry()
+
+import io  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import threading  # noqa: E402
+from typing import Any  # noqa: E402
+
+from app.parsers.base import ParserError  # noqa: E402
 
 
 class OCRUnavailableError(ParserError):
@@ -39,6 +47,7 @@ def _tesseract_available() -> bool:
 def engine_available() -> bool:
     if _tesseract_available():
         return True
+    _disable_onnxruntime_telemetry()
     try:
         from rapidocr import RapidOCR  # type: ignore  # noqa: F401
     except Exception:
@@ -66,6 +75,8 @@ def _get_rapid_engine() -> Any:
                 "OCR engine is unavailable. Install the backend requirements "
                 "(rapidocr + onnxruntime) or install Tesseract and pytesseract."
             )
+        # Re-assert the guard immediately before RapidOCR initialises ONNX Runtime.
+        _disable_onnxruntime_telemetry()
         try:
             from rapidocr import RapidOCR
 

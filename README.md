@@ -2,7 +2,7 @@
 
 **A sleek, local-first universal document parser and translator.** Drop in a manual, contract, spreadsheet, presentation, ebook, subtitle track, localization file, or scanned page — Glossaria keeps the structure intact, translates every block, and hands the result back in a clean file.
 
-It runs entirely on your machine: parsed documents stay in memory until translated, history lives in local SQLite, and API keys live in a local `0600` config file (or environment variables). No telemetry, no accounts, no cloud storage.
+It runs entirely on your machine: parsed documents stay in memory until translated, history lives in local SQLite, and API keys live in a local `0600` config file (or environment variables). ONNX Runtime's native telemetry is disabled before import, there are no accounts, and nothing is stored in the cloud.
 
 ![Glossaria split-pane workspace in dark mode](docs/screenshots/workspace-dark.png)
 
@@ -127,13 +127,14 @@ Glossaria/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py               # FastAPI app, endpoints, static frontend mount
+│   │   ├── telemetry.py          # early ONNX Runtime / OCR telemetry guards
 │   │   ├── models.py             # Pydantic blocks, output blocks, settings, requests
 │   │   ├── config.py / formats.py / languages.py
 │   │   ├── parsers/              # registry + text, html_docs, pdf, office, tabular, ebook, subtitles, structured, images, ocr
 │   │   ├── translators/          # providers.py, chunker.py, prompts.py, engine.py
 │   │   ├── services/             # jobs.py (async jobs + SSE), history.py (SQLite)
 │   │   └── exporters/            # registry + text_formats, html_formats, docx_format, office_formats, subtitles, json_format
-│   ├── tests/                    # 98 pytest tests
+│   ├── tests/                    # 102 pytest tests
 │   ├── requirements.txt
 │   └── requirements-dev.txt
 ├── frontend/
@@ -182,7 +183,16 @@ npm run dev            # http://localhost:5173
 cd backend && pytest -q
 ```
 
-The test suite (98 tests) covers every parser including generated PDF/DOCX/ODT/PPTX/XLSX/EPUB fixtures and mocked OCR, the structure-preserving chunker (tables split only between rows, code excluded, context bounds, retries), provider config validation and `0600` persistence, key masking/redaction and mocked HTTP calls, all exporters, and API/job integration with a mocked provider (SSE flow, partial errors, retry-block, cancel, export, history search/edit/delete). Useful environment knobs: `GLOSSARIA_DATA_DIR`, `GLOSSARIA_MAX_UPLOAD_MB` (default 40), `GLOSSARIA_MAX_TEXT_CHARS` (default 2,000,000), `GLOSSARIA_OCR_LANGS`, `GLOSSARIA_CORS_ORIGINS`.
+The test suite (102 tests) covers every parser including generated PDF/DOCX/ODT/PPTX/XLSX/EPUB fixtures and mocked OCR, the structure-preserving chunker (tables split only between rows, code excluded, context bounds, retries), provider config validation and `0600` persistence, key masking/redaction and mocked HTTP calls, all exporters, API/job integration with a mocked provider (SSE flow, partial errors, retry-block, cancel, export, history search/edit/delete), and telemetry suppression. Useful environment knobs: `GLOSSARIA_DATA_DIR`, `GLOSSARIA_MAX_UPLOAD_MB` (default 40), `GLOSSARIA_MAX_TEXT_CHARS` (default 2,000,000), `GLOSSARIA_OCR_LANGS`, `GLOSSARIA_CORS_ORIGINS`.
+
+## Telemetry and network access
+
+Glossaria contacts only the translation provider you configure and the package registries used during setup; its own frontend, fonts, parsers, and history have no external telemetry or version checks.
+
+- **ONNX Runtime 1DS telemetry is switched off at every layer.** `ORT_DISABLE_TELEMETRY=1` is exported by `start.sh` (after loading `.env`, so a local file cannot re-enable it), assigned in `backend/tests/conftest.py`, and initialised with `os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")` in `backend/app/telemetry.py`, `backend/app/__init__.py`, and `backend/app/parsers/ocr.py`. In addition, `onnxruntime.disable_telemetry_events()` is called as the first executable step of backend startup (package import / `main.py`), when the OCR parser is imported, and again immediately before RapidOCR constructs its ONNX Runtime engine. The native client that would otherwise upload to `mobile.events.data.microsoft.com` is therefore disabled before any model session exists.
+- **Defence in depth:** `DO_NOT_TRACK=1` and `HF_HUB_DISABLE_TELEMETRY=1` are set alongside the ONNX Runtime flag for optional OCR/ML extras, and `start.sh` disables pip/npm update notifiers. FastAPI's optional OpenTelemetry auto-configuration is explicitly disabled in `create_app()` when the installed FastAPI supports it. Tests that import the backend with a clean environment verify that these guards are set by the application itself.
+- **Dependency review:** RapidOCR ships **no telemetry or version-check code**. Its only network code is the model downloader (`rapidocr/utils/download_file.py`, via `requests`), which runs only when a required local model file is missing; the installed wheel bundles the OCR models under `rapidocr/models/`. A source review of the remaining entries in `backend/requirements.txt` found no phone-home or update-check paths in normal use. ONNX Runtime itself is still used locally for OCR inference; only its telemetry is disabled.
+- **Tests:** `backend/tests/test_telemetry.py` asserts the environment guards and verifies that `disable_telemetry_events()` is invoked before the RapidOCR engine object is constructed.
 
 ## Limitations and notes
 
