@@ -41,6 +41,8 @@ import { newTranslationSession } from './lib/newTranslation';
 import { Header, BrandMark } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { EmptyState } from './components/EmptyState';
+import { ReadingOverlay } from './components/ReadingOverlay';
+import type { ReadingKind } from './components/ReadingOverlay';
 import { Workspace } from './components/Workspace';
 import type { JobProgress } from './components/Workspace';
 import { PasteModal } from './components/PasteModal';
@@ -48,7 +50,7 @@ import { CameraCapture } from './components/CameraCapture';
 import { SetupWizard } from './components/SetupWizard';
 import type { SetupAction } from './components/SetupWizard';
 import { useToast } from './components/Toasts';
-import { ConfirmDialog, Spinner } from './components/ui';
+import { ConfirmDialog } from './components/ui';
 
 const EMPTY_PROGRESS: JobProgress = { runId: 0, chunkIndex: 0, chunkCount: 0, activeIndices: [] };
 const JOB_STATUSES: JobStatus[] = ['idle', 'running', 'completed', 'partial', 'cancelled', 'error'];
@@ -77,6 +79,25 @@ function toJobStatus(value: unknown): JobStatus {
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return 'Something went wrong. Please try again.';
+}
+
+interface ReadingFileState {
+  name: string;
+  size: number;
+  kind: ReadingKind;
+}
+
+function fileReadingKind(file: File): ReadingKind {
+  const type = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  if (
+    type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|bmp|tiff?|gif)$/i.test(name)
+  ) {
+    return 'image';
+  }
+  if (type === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+  return 'document';
 }
 
 function BootScreen() {
@@ -152,7 +173,7 @@ export default function App() {
   const [starting, setStarting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [parsing, setParsing] = useState(false);
+  const [readingFile, setReadingFile] = useState<ReadingFileState | null>(null);
   const [sampleLoading, setSampleLoading] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -599,7 +620,11 @@ export default function App() {
     async (file: File) => {
       if (parsingRef.current) return;
       parsingRef.current = true;
-      setParsing(true);
+      setReadingFile({
+        name: file.name || 'Uploaded document',
+        size: file.size,
+        kind: fileReadingKind(file),
+      });
       try {
         const nextDocument = await api.parseFile(file);
         installDocument(nextDocument);
@@ -623,7 +648,7 @@ export default function App() {
         });
       } finally {
         parsingRef.current = false;
-        setParsing(false);
+        setReadingFile(null);
       }
     },
     [catalog, installDocument, toast],
@@ -1194,7 +1219,7 @@ export default function App() {
           </div>
         ) : null}
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           {doc ? (
             <Workspace
               key={docSession}
@@ -1236,6 +1261,18 @@ export default function App() {
               sampleLoading={sampleLoading}
             />
           )}
+          {readingFile ? (
+            <ReadingOverlay
+              filename={readingFile.name}
+              size={readingFile.size}
+              kind={readingFile.kind}
+            />
+          ) : starting && doc ? (
+            <ReadingOverlay
+              filename={doc.filename || doc.title || 'Document'}
+              stage="translation"
+            />
+          ) : null}
         </main>
 
         {sidebarOpen && !isDesktop ? (
@@ -1279,13 +1316,6 @@ export default function App() {
               PDF, Word, Excel, EPUB, subtitles, localization files, images, and more.
             </p>
           </div>
-        </div>
-      ) : null}
-
-      {parsing ? (
-        <div className="pointer-events-none fixed left-1/2 top-20 z-[95] flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-panel/95 px-4 py-2 text-[12px] text-ink shadow-lift backdrop-blur-xl animate-fade-in">
-          <Spinner className="h-3.5 w-3.5 text-accent" />
-          Reading document…
         </div>
       ) : null}
 

@@ -36,6 +36,7 @@ import {
 } from '../lib/utils';
 import { BlockView } from './BlockView';
 import { ExportMenu } from './ExportMenu';
+import { MobileWorkspaceHeader } from './MobileWorkspaceHeader';
 import { CopyButton, FormatBadge, Select, Spinner } from './ui';
 
 export interface JobProgress {
@@ -211,6 +212,7 @@ export function Workspace({
 }: WorkspaceProps) {
   const [hovered, setHovered] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<'source' | 'target'>('source');
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const leftRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
   const programmaticRef = useRef<'source' | 'target' | null>(null);
@@ -252,6 +254,14 @@ export function Workspace({
   const targetCode = outputTargetLanguage || prefs.targetLanguage;
   const targetLanguageLabel = languageName(targetCode, languages);
   const targetDir = isRtlLanguage(targetCode) ? 'rtl' : 'auto';
+  const mobileSourceCode =
+    prefs.sourceLanguage === 'auto' ? doc.detected_language || 'auto' : prefs.sourceLanguage;
+  const mobileStyleName = styles.find((style) => style.id === prefs.style)?.name || prefs.style;
+  const mobileLanguageSummary = `${mobileSourceCode.toUpperCase()}→${prefs.targetLanguage.toUpperCase()} · ${mobileStyleName}`;
+  const mobileLanguageSummaryLabel = `${
+    prefs.sourceLanguage === 'auto' && detectedSource ? detectedSource : languageName(mobileSourceCode, languages)
+  } to ${languageName(prefs.targetLanguage, languages)}, ${mobileStyleName}`;
+  const mobileMeta = `${doc.metadata.format_label} · ${formatNumber(doc.metadata.word_count)} words`;
 
   const previewTitle = doc.title || 'Untitled document';
   const filename = doc.filename || '';
@@ -361,8 +371,48 @@ export function Workspace({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <MobileWorkspaceHeader
+        title={previewTitle}
+        meta={mobileMeta}
+        warnings={doc.warnings}
+        languageSummary={mobileLanguageSummary}
+        languageSummaryLabel={mobileLanguageSummaryLabel}
+        settingsOpen={mobileSettingsOpen}
+        onToggleSettings={() => setMobileSettingsOpen((value) => !value)}
+        onNewTranslation={onNewTranslation}
+        prefs={prefs}
+        languages={languages}
+        styles={styles}
+        onPrefsChange={onPrefsChange}
+        glossaryCount={glossaryCount}
+        onOpenGlossary={() => {
+          setMobileSettingsOpen(false);
+          onOpenGlossary();
+        }}
+        jobId={jobId}
+        jobStatus={jobStatus}
+        starting={starting}
+        cancelling={cancelling}
+        retrying={retrying}
+        allDone={allDone}
+        translateDisabled={translateDisabled}
+        translateTitle={translateTitle}
+        onTranslate={() => {
+          setMobileSettingsOpen(false);
+          onTranslate();
+        }}
+        onCancel={() => {
+          setMobileSettingsOpen(false);
+          onCancel();
+        }}
+        onRetryAll={() => {
+          setMobileSettingsOpen(false);
+          onRetryAll();
+        }}
+      />
+
       {/* Toolbar */}
-      <div className="relative z-30 shrink-0 border-b border-border/70 bg-panel/30 px-4 pb-3.5 pt-4 backdrop-blur-sm md:px-6">
+      <div className="relative z-30 hidden shrink-0 border-b border-border/70 bg-panel/30 px-4 pb-3.5 pt-4 backdrop-blur-sm md:block md:px-6">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] leading-none text-faint">
@@ -562,9 +612,48 @@ export function Workspace({
         </div>
       </div>
 
+      {/* Mobile compact progress strip */}
+      {jobId && statusMeta ? (
+        <div className="shrink-0 border-b border-border/60 bg-panel/25 px-3 py-1 md:hidden">
+          <div className="flex items-center gap-2">
+            <span className="shrink-0" aria-hidden="true">
+              {statusMeta.icon}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate text-[10.5px] font-medium text-ink" aria-live="polite">
+                  {statusMeta.label}
+                </span>
+                <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-faint">
+                  {jobStatus === 'completed' ? '100%' : `${percent}%`}
+                </span>
+              </div>
+              <div className="relative mt-1 h-1 overflow-hidden rounded-full bg-panel3">
+                <div
+                  className={cn('h-full rounded-full transition-[width] duration-500 ease-out', statusMeta.bar)}
+                  style={{
+                    width: `${
+                      jobStatus === 'completed'
+                        ? 100
+                        : Math.max(percent, running && percent === 0 ? 5 : 0)
+                    }%`,
+                  }}
+                />
+                {running ? (
+                  <div
+                    className="pointer-events-none absolute inset-0 animate-[shimmer_1.5s_linear_infinite] bg-[linear-gradient(90deg,transparent,rgb(255_255_255/0.18),transparent)] bg-[length:200%_100%]"
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Progress strip */}
       {jobId && statusMeta ? (
-        <div className="shrink-0 border-b border-border/60 bg-panel/20 px-4 py-2.5 md:px-6">
+        <div className="hidden shrink-0 border-b border-border/60 bg-panel/20 px-4 py-2.5 md:block md:px-6">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <div className="min-w-[200px] flex-1">
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -628,21 +717,83 @@ export function Workspace({
         </div>
       ) : null}
 
-      {/* Mobile pane switch */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-border/70 bg-panel/25 p-1.5 md:hidden">
-        {(['source', 'target'] as const).map((pane) => (
-          <button
-            key={pane}
-            type="button"
-            onClick={() => setMobilePane(pane)}
-            className={cn(
-              'flex-1 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors',
-              mobilePane === pane ? 'bg-panel text-ink shadow-sm' : 'text-muted hover:text-ink',
+      {/* Mobile reader tabs and slim action row */}
+      <div className="shrink-0 border-b border-border/70 bg-panel/25 md:hidden">
+        <div className="flex items-center gap-1 p-1" role="tablist" aria-label="Reader pane">
+          {(['source', 'target'] as const).map((pane) => (
+            <button
+              key={pane}
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === pane}
+              onClick={() => setMobilePane(pane)}
+              className={cn(
+                'min-h-11 flex-1 rounded-lg px-3 text-[12.5px] font-medium transition-colors',
+                mobilePane === pane ? 'bg-panel text-ink shadow-sm' : 'text-muted hover:text-ink',
+              )}
+            >
+              {pane === 'source' ? 'Original' : 'Translation'}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 border-t border-border/60 px-3 py-1">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {running ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm min-h-11 shrink-0"
+                onClick={onCancel}
+                disabled={cancelling}
+              >
+                {cancelling ? <Spinner className="h-3.5 w-3.5" /> : <CircleSlash className="h-3.5 w-3.5" />}
+                Cancel
+              </button>
+            ) : jobId && !allDone ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm min-h-11 shrink-0"
+                onClick={onRetryAll}
+                disabled={retrying}
+              >
+                {retrying ? <Spinner className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                Retry
+              </button>
+            ) : allDone ? (
+              <CopyButton
+                text={targetPlain}
+                iconOnly={false}
+                label="Copy"
+                successMessage="Translation copied to clipboard"
+                className="btn btn-secondary btn-sm min-h-11"
+                iconClassName="h-3.5 w-3.5"
+              />
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm min-h-11 shrink-0"
+                onClick={onTranslate}
+                disabled={translateDisabled}
+                title={translateTitle}
+              >
+                {starting ? <Spinner className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
+                Translate
+              </button>
             )}
-          >
-            {pane === 'source' ? 'Original' : 'Translation'}
-          </button>
-        ))}
+          </div>
+          <div className="shrink-0">
+            <ExportMenu
+              document={doc}
+              outputBlocks={outputBlocks}
+              jobId={jobId}
+              title={previewTitle}
+              targetLanguage={outputTargetLanguage}
+              formats={catalog.exportFormats}
+              defaultFormatId={doc.default_export}
+              disabled={exportDisabled}
+              disabledReason={exportDisabledReason}
+            />
+          </div>
+        </div>
       </div>
 
       {/* Split pane */}
@@ -654,7 +805,7 @@ export function Workspace({
           )}
           aria-label="Original document"
         >
-          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/55 bg-panel/25 px-4 md:px-5">
+          <div className="hidden h-11 shrink-0 items-center justify-between gap-2 border-b border-border/55 bg-panel/25 px-4 md:flex md:px-5">
             <div className="flex min-w-0 items-center gap-2">
               <span className="section-label">Original</span>
               <span className="truncate text-[11.5px] text-muted">
@@ -708,7 +859,7 @@ export function Workspace({
           )}
           aria-label="Translated document"
         >
-          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/55 bg-panel/25 px-4 md:px-5">
+          <div className="hidden h-11 shrink-0 items-center justify-between gap-2 border-b border-border/55 bg-panel/25 px-4 md:flex md:px-5">
             <div className="flex min-w-0 items-center gap-2">
               <span className="section-label">Translation</span>
               <span className="truncate text-[11.5px] text-muted">{targetLanguageLabel}</span>

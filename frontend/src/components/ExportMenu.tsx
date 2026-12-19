@@ -113,7 +113,7 @@ export function ExportMenu({
       <div className="flex items-stretch">
         <button
           type="button"
-          className="btn btn-primary btn-sm rounded-r-none pr-3"
+          className="btn btn-primary btn-sm min-h-11 rounded-r-none pr-3 md:min-h-0"
           onClick={() => handleExport(defaultFormat.id)}
           disabled={disabled || Boolean(busyFormat)}
         >
@@ -127,7 +127,7 @@ export function ExportMenu({
         </button>
         <button
           type="button"
-          className="btn btn-primary btn-sm rounded-l-none border-l border-accentink/20 px-2"
+          className="btn btn-primary btn-sm min-h-11 rounded-l-none border-l border-accentink/20 px-2 md:min-h-0"
           onClick={() => setOpen((value) => !value)}
           disabled={disabled || Boolean(busyFormat)}
           aria-haspopup="menu"
@@ -140,14 +140,14 @@ export function ExportMenu({
       </div>
 
       {open ? (
-        <div className="menu-panel right-0 top-[calc(100%+8px)] w-[268px]" role="menu">
+        <div className="menu-panel right-0 top-[calc(100%+8px)] w-[268px] max-w-[calc(100vw-24px)]" role="menu">
           <p className="section-label px-2.5 pb-1.5 pt-1">Export translated document</p>
           {formats.map((format) => (
             <button
               key={format.id}
               type="button"
               role="menuitem"
-              className="menu-item justify-between"
+              className="menu-item min-h-11 justify-between md:min-h-0"
               onClick={() => handleExport(format.id)}
             >
               <span className="flex min-w-0 items-center gap-2">
