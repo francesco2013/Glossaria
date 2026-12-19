@@ -52,16 +52,27 @@ def _get_md() -> MarkdownIt:
 def blocks_from_lines(text: str, *, single_newline_paragraphs: bool = False) -> list[Block]:
     """Turn text into paragraphs and list items, preserving line breaks in paragraphs."""
     blocks: list[Block] = []
-    buffer: list[str] = []
+    buffer: list[tuple[int, str]] = []
 
     def flush() -> None:
         if buffer:
-            value = clean_text("\n".join(buffer))
+            value = clean_text("\n".join(line for _, line in buffer))
             if value:
-                blocks.append(Block(id="", type="paragraph", text=value, translatable=True))
+                blocks.append(
+                    Block(
+                        id="",
+                        type="paragraph",
+                        text=value,
+                        translatable=True,
+                        attrs={
+                            "line_start": buffer[0][0],
+                            "line_end": buffer[-1][0],
+                        },
+                    )
+                )
             buffer.clear()
 
-    for raw_line in clean_text(text).split("\n"):
+    for line_index, raw_line in enumerate(clean_text(text).split("\n")):
         line = raw_line.rstrip()
         if not line.strip():
             flush()
@@ -70,6 +81,7 @@ def blocks_from_lines(text: str, *, single_newline_paragraphs: bool = False) -> 
         if marker:
             flush()
             _kind, ordered, item_text, level = marker
+            prefix = line[: len(line) - len(item_text)]
             blocks.append(
                 Block(
                     id="",
@@ -78,14 +90,27 @@ def blocks_from_lines(text: str, *, single_newline_paragraphs: bool = False) -> 
                     ordered=(ordered == "true"),
                     level=level,
                     translatable=True,
+                    attrs={
+                        "line_start": line_index,
+                        "line_end": line_index,
+                        "list_prefix": prefix,
+                    },
                 )
             )
             continue
         if single_newline_paragraphs:
             flush()
-            blocks.append(Block(id="", type="paragraph", text=line.strip(), translatable=True))
+            blocks.append(
+                Block(
+                    id="",
+                    type="paragraph",
+                    text=line.strip(),
+                    translatable=True,
+                    attrs={"line_start": line_index, "line_end": line_index},
+                )
+            )
         else:
-            buffer.append(line)
+            buffer.append((line_index, line))
     flush()
     return blocks
 
@@ -183,11 +208,27 @@ def _table_rows(node: _Node) -> tuple[list[list[str]], int]:
     return rows, header_rows
 
 
-def _walk(nodes: list[_Node], context: dict, out: list[Block]) -> None:
+def _markdown_line_attrs(node: _Node, line_offset: int) -> dict[str, int]:
+    token = node.token
+    mapping = getattr(token, "map", None) if token is not None else None
+    if mapping and len(mapping) == 2:
+        start = int(mapping[0])
+        end = max(start, int(mapping[1]) - 1)
+        return {"line_start": start + line_offset, "line_end": end + line_offset}
+    return {}
+
+
+def _walk(
+    nodes: list[_Node],
+    context: dict,
+    out: list[Block],
+    line_offset: int = 0,
+) -> None:
     from app.parsers.html_docs import html_fragment_to_blocks
 
     for node in nodes:
         ntype = node.type
+        line_attrs = _markdown_line_attrs(node, line_offset)
         if ntype == "heading":
             text = _inline_text(_first_inline(node))
             if not text:
@@ -195,7 +236,16 @@ def _walk(nodes: list[_Node], context: dict, out: list[Block]) -> None:
             level = 1
             if node.tag and node.tag[0] == "h" and node.tag[1:].isdigit():
                 level = max(1, min(6, int(node.tag[1:])))
-            out.append(Block(id="", type="heading", text=text, level=level, translatable=True))
+            out.append(
+                Block(
+                    id="",
+                    type="heading",
+                    text=text,
+                    level=level,
+                    translatable=True,
+                    attrs=line_attrs,
+                )
+            )
         elif ntype == "paragraph":
             text = _inline_text(_first_inline(node))
             if not text:
@@ -209,12 +259,13 @@ def _walk(nodes: list[_Node], context: dict, out: list[Block]) -> None:
                         ordered=bool(context.get("list_ordered")),
                         level=int(context.get("list_level", 1)),
                         translatable=True,
+                        attrs=line_attrs,
                     )
                 )
             elif context.get("quote"):
-                out.append(Block(id="", type="quote", text=text, translatable=True))
+                out.append(Block(id="", type="quote", text=text, translatable=True, attrs=line_attrs))
             else:
-                out.append(Block(id="", type="paragraph", text=text, translatable=True))
+                out.append(Block(id="", type="paragraph", text=text, translatable=True, attrs=line_attrs))
         elif ntype in ("bullet_list", "ordered_list"):
             ordered = ntype == "ordered_list"
             new_context = {
@@ -222,11 +273,11 @@ def _walk(nodes: list[_Node], context: dict, out: list[Block]) -> None:
                 "list_ordered": ordered,
                 "list_level": int(context.get("list_level", 0)) + 1,
             }
-            _walk(node.children, new_context, out)
+            _walk(node.children, new_context, out, line_offset)
         elif ntype == "list_item":
-            _walk(node.children, {**context, "list_item": True}, out)
+            _walk(node.children, {**context, "list_item": True}, out, line_offset)
         elif ntype == "blockquote":
-            _walk(node.children, {**context, "quote": True, "list_item": False}, out)
+            _walk(node.children, {**context, "quote": True, "list_item": False}, out, line_offset)
         elif ntype in ("fence", "code_block"):
             token = node.token
             content = clean_text((token.content if token else "").rstrip("\n"))
@@ -241,7 +292,7 @@ def _walk(nodes: list[_Node], context: dict, out: list[Block]) -> None:
                     type="code",
                     text=content,
                     translatable=False,
-                    attrs={"language": info} if info else {},
+                    attrs={**({"language": info} if info else {}), **line_attrs},
                 )
             )
         elif ntype == "table":
@@ -253,7 +304,7 @@ def _walk(nodes: list[_Node], context: dict, out: list[Block]) -> None:
                         type="table",
                         rows=rows,
                         translatable=True,
-                        attrs={"header_rows": header_rows},
+                        attrs={"header_rows": header_rows, **line_attrs},
                     )
                 )
         elif ntype == "html_block":
@@ -268,6 +319,7 @@ def _markdown_blocks(text: str) -> tuple[list[Block], list[str]]:
     blocks: list[Block] = []
     warnings: list[str] = []
     match = _FRONT_MATTER_RE.match(text)
+    line_offset = 0
     if match:
         front = clean_text(match.group(0))
         if front:
@@ -277,13 +329,18 @@ def _markdown_blocks(text: str) -> tuple[list[Block], list[str]]:
                     type="code",
                     text=front,
                     translatable=False,
-                    attrs={"frontmatter": True},
+                    attrs={
+                        "frontmatter": True,
+                        "line_start": 0,
+                        "line_end": max(0, text[: match.end()].count("\n") - 1),
+                    },
                 )
             )
+        line_offset = text[: match.end()].count("\n")
         text = text[match.end() :]
     tokens = _get_md().parse(text)
     tree = _build_tree(tokens)
-    _walk(tree.children, {}, blocks)
+    _walk(tree.children, {}, blocks, line_offset)
     return blocks, warnings
 
 

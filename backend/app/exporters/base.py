@@ -25,6 +25,11 @@ class ExportContext:
     document: ParsedDocument
     title: str
     target_language: str
+    source_bytes: bytes | None = None
+    # Exports whose original extension/media type varies (for example images)
+    # can set these while producing bytes.
+    output_extension: str | None = None
+    output_media_type: str | None = None
 
 
 ExporterFunc = Callable[[ExportContext], bytes]
@@ -72,8 +77,13 @@ def export_document(
     *,
     title: str | None = None,
     target_language: str | None = None,
+    source_bytes: bytes | None = None,
 ) -> tuple[bytes, str, str]:
-    """Validate completeness/structure and export. Returns (data, extension, media_type)."""
+    """Validate structure and export. Returns (data, extension, media_type).
+
+    Partially translated documents are allowed: blocks that are not `done`
+    retain their original text so an export always contains the full document.
+    """
     format_key = (format_key or "").lower().lstrip(".")
     spec = get_exporter(format_key)
     if spec is None:
@@ -88,27 +98,30 @@ def export_document(
             raise ExporterError(
                 "The translated document structure does not match the original. Reload the document and try again."
             )
-    incomplete = [
-        index
-        for index, block in enumerate(output_blocks)
-        if block.translatable and block.status not in ("done", "kept")
-    ]
-    if incomplete:
-        count = len(incomplete)
-        raise ExporterError(
-            f"{count} block(s) are not translated yet. Finish the translation or retry the failed blocks "
-            "before exporting.",
-            code="incomplete",
-            block_indices=incomplete[:20],
-        )
+    resolved: list[OutputBlock] = []
+    for source, output in zip(document.blocks, output_blocks):
+        data = source.model_dump(mode="json")
+        translated = output.status == "done"
+        if source.type == "table":
+            data["rows"] = output.rows if translated and output.rows is not None else source.rows
+        else:
+            data["text"] = output.text if translated else source.text
+        data["status"] = output.status
+        data["error"] = output.error
+        resolved.append(OutputBlock.model_validate(data))
     ctx = ExportContext(
         format=format_key,
-        blocks=output_blocks,
+        blocks=resolved,
         document=document,
         title=(title or document.title or "Translated document").strip()[:250],
         target_language=target_language or "",
+        source_bytes=source_bytes,
     )
-    return spec.func(ctx), spec.extension, spec.media_type
+    return (
+        spec.func(ctx),
+        ctx.output_extension or spec.extension,
+        ctx.output_media_type or spec.media_type,
+    )
 
 
 def _esc(value: str) -> str:

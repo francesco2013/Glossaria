@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from typing import Any
 
 from app.exporters.base import ExportContext, register_exporter
 from app.models import OutputBlock
+from app.parsers.utils import decode_bytes
 
 
 def _set_path(tree: Any, path: list[Any], value: str) -> Any:
@@ -103,6 +105,36 @@ def _localization_json(ctx: ExportContext) -> Any:
 
 @register_exporter("json")
 def export_json(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "json":
+        try:
+            text, encoding = decode_bytes(
+                ctx.source_bytes,
+                preferred=ctx.document.metadata.encoding,
+            )
+            done = [
+                block
+                for block in ctx.blocks
+                if block.status == "done" and block.type == "key_value"
+            ]
+            if not done:
+                return ctx.source_bytes
+            tree = json.loads(text)
+            for block in done:
+                path = block.attrs.get("path")
+                if isinstance(path, list):
+                    tree = _set_path(tree, path, block.text or "")
+            indent_match = re.search(r"\n([ \t]+)\"", text)
+            indent = len(indent_match.group(1)) if indent_match else None
+            ensure_ascii = "\\u" in text
+            rendered = json.dumps(tree, ensure_ascii=ensure_ascii, indent=indent)
+            if text.endswith("\n"):
+                rendered += "\n"
+            try:
+                return rendered.encode(encoding or "utf-8")
+            except Exception:
+                return rendered.encode("utf-8")
+        except Exception:
+            pass
     payload = _localization_json(ctx)
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     return text.encode("utf-8")

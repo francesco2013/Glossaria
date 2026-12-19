@@ -93,18 +93,22 @@ def rich_translated():
 
 def test_registry_lists_every_required_export_format():
     assert set(available_exporters()) == {
-        "docx", "pdf", "md", "txt", "html", "json", "srt", "vtt", "xlsx", "csv"
+        "docx", "odt", "pptx", "pdf", "epub", "md", "txt", "html", "json",
+        "yaml", "po", "rtf", "image", "srt", "vtt", "xlsx", "csv",
     }
 
 
-def test_incomplete_translations_are_rejected_with_clear_error():
+def test_partial_translations_export_with_original_text_for_unfinished_blocks():
     doc = rich_document()
     partial = initial_output_blocks(doc.blocks)
-    with pytest.raises(ExporterError) as excinfo:
-        export_document("md", doc, partial, title="Test", target_language="fr")
-    assert excinfo.value.code == "incomplete"
-    assert "not translated" in excinfo.value.message
-    assert excinfo.value.block_indices
+    partial[0].status = "done"
+    partial[0].text = "Título"
+    data, ext, media = export_document("md", doc, partial, title="Test", target_language="fr")
+    text = data.decode("utf-8")
+    assert ext == "md" and media.startswith("text/markdown")
+    assert "# Título" in text
+    assert "Body paragraph." in text
+    assert "First point" in text
     # Code blocks are kept, not pending, so they do not block export once the rest is done.
     outputs = translate(doc, RICH_TRANSLATIONS, RICH_ROWS)
     assert outputs[7].status == "kept"
@@ -121,7 +125,7 @@ def test_mismatched_structure_and_unknown_formats_are_rejected():
     with pytest.raises(ExporterError, match="does not match"):
         export_document("md", doc, changed, title="Test", target_language="fr")
     with pytest.raises(ExporterError, match="Unsupported export format"):
-        export_document("epub", doc, outputs, title="Test", target_language="fr")
+        export_document("not-a-format", doc, outputs, title="Test", target_language="fr")
 
 
 # ---------------------------------------------------------------------------

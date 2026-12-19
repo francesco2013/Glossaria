@@ -13,6 +13,7 @@ from openpyxl.utils import get_column_letter
 
 from app.exporters.base import ExportContext, ExporterError, register_exporter
 from app.exporters.helpers import ListCounter, subtitle_time_range, table_rows
+from app.exporters.xlsx_inplace import export_xlsx_inplace
 
 _HEADER_FILL = PatternFill("solid", fgColor="EFE7D7")
 _HEADER_FONT = Font(bold=True, color="2B251E")
@@ -146,6 +147,11 @@ def _document_flow(ctx: ExportContext) -> list[tuple[list[str], str]]:
 
 @register_exporter("xlsx")
 def export_xlsx(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "xlsx":
+        try:
+            return export_xlsx_inplace(ctx)
+        except ExporterError:
+            pass
     content_blocks = [block for block in ctx.blocks if _has_content(block)]
     if not content_blocks:
         raise ExporterError("There is no translated content to export as an Excel workbook.")
@@ -211,6 +217,31 @@ def _csv_rows(ctx: ExportContext) -> list[list[str]]:
 
 @register_exporter("csv")
 def export_csv(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "csv":
+        tables = [block for block in ctx.blocks if block.type == "table"]
+        if not tables:
+            return ctx.source_bytes
+        table = tables[0]
+        if table.status != "done":
+            return ctx.source_bytes
+        delimiter = str(table.attrs.get("delimiter") or ",")
+        quotechar = str(table.attrs.get("quotechar") or '"')
+        line_terminator = str(table.attrs.get("lineterminator") or "\n")
+        buffer = io.StringIO()
+        writer = csv.writer(
+            buffer,
+            delimiter=delimiter,
+            quotechar=quotechar,
+            quoting=csv.QUOTE_MINIMAL,
+            lineterminator=line_terminator,
+        )
+        for row in table.rows or []:
+            writer.writerow([str(cell) for cell in row])
+        rendered = buffer.getvalue()
+        try:
+            return rendered.encode(ctx.document.metadata.encoding or "utf-8")
+        except Exception:
+            return rendered.encode("utf-8")
     rows = _csv_rows(ctx)
     if not rows:
         raise ExporterError("There is no translated content to export as CSV.")

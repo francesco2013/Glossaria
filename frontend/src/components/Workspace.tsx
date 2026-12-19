@@ -303,10 +303,10 @@ export function Workspace({
         ? `${activeProvider.name} needs an API key. Click Translate to set it up.`
         : `${activeProvider?.name || 'Active provider'}${activeProvider?.model ? ` · ${activeProvider.model}` : ''}`;
 
-  const exportDisabled = running || !allDone;
+  const exportDisabled = running || !jobId;
   const exportDisabledReason = running
     ? 'Wait for the translation to finish before exporting.'
-    : 'Every translatable block must be done before exporting. Finish or retry the remaining blocks.';
+    : 'Start a translation before exporting.';
 
   const statusMeta = (() => {
     if (!jobId) return null;
@@ -540,6 +540,7 @@ export function Workspace({
             <ExportMenu
               document={doc}
               outputBlocks={outputBlocks}
+              jobId={jobId}
               title={previewTitle}
               targetLanguage={outputTargetLanguage}
               formats={catalog.exportFormats}

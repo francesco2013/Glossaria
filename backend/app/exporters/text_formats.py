@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from app.exporters.base import ExportContext, register_exporter
+from app.exporters.base import ExportContext, ExporterError, register_exporter
 from app.exporters.helpers import (
     ListCounter,
     heading_marker,
@@ -13,6 +13,7 @@ from app.exporters.helpers import (
     table_text,
 )
 from app.models import OutputBlock
+from app.exporters.text_inplace import export_markdown_inplace, export_txt_inplace
 
 
 def _join_blocks(items: list[tuple[str, bool]]) -> str:
@@ -61,6 +62,11 @@ def _txt_block(block: OutputBlock, counter: ListCounter) -> tuple[str, bool] | N
 
 @register_exporter("txt")
 def export_txt(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format in ("txt", "paste"):
+        try:
+            return export_txt_inplace(ctx)
+        except ExporterError:
+            pass
     counter = ListCounter()
     rendered_items: list[tuple[str, bool]] = []
     prev_list = False
@@ -149,6 +155,11 @@ def _md_block(block: OutputBlock, counter: ListCounter) -> tuple[str, bool] | No
 
 @register_exporter("md")
 def export_markdown(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format in ("md", "markdown", "paste"):
+        try:
+            return export_markdown_inplace(ctx)
+        except ExporterError:
+            pass
     counter = ListCounter()
     items: list[tuple[str, bool]] = []
     prev_kind: str | None = None

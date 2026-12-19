@@ -83,11 +83,13 @@ For a systemd unit, use `Environment=` lines with the same names, for example `E
 - **Live block streaming** — structure-aware chunks arrive over SSE; the progress strip reports blocks and chunks and offers Cancel. Retry any failed block or all unfinished blocks.
 - **Start over cleanly** — a labeled **New translation** action in the sidebar and workspace toolbar, plus the Glossaria brand link, returns to the upload screen. Saved history stays in the sidebar, and a running translation continues in the background if you leave it.
 - **Synchronized split-pane editing** — hover a block to highlight its counterpart, scroll the panes together, and click any translated block to refine it inline. Edits auto-save. Copy single blocks or the whole document.
+- **Format-preserving export** — the original uploaded file is retained per translation job and rebuilt in place. DOCX keeps page setup, styles, inline run formatting, tables, headers/footers, footnotes, text boxes, and images; EPUB keeps its package, CSS, fonts, images, inline markup, navigation, and NCX; PDF keeps pages, images, vector graphics, and backgrounds while replacing text in its original boxes with embedded Unicode fonts; TXT/Markdown and other formats keep their own layout and structure.
 
 ### Keep it local, finish anywhere
 
 - **Searchable local history** — every translation is stored in SQLite; search across titles, original text, and translated text, then reopen, edit, or delete with confirmation.
-- **Ten clean export formats** — `.docx`, `.pdf`, `.md`, `.txt`, `.html`, `.srt`, `.vtt`, `.xlsx`, `.csv`, and `.json`, with the closest matching format selected by default.
+- **Seventeen clean export formats** — `.docx`, `.odt`, `.pptx`, `.pdf`, `.epub`, `.md`, `.txt`, `.html`, `.json`, `.yaml`, `.po`, `.rtf`, `.srt`, `.vtt`, `.xlsx`, `.csv`, and image output, with the original format selected by default.
+- **Partial exports stay complete** — unfinished, failed, or cancelled blocks keep their original text while translated blocks are substituted in place.
 - **First-run setup guide** — a five-step wizard on first launch covers engine choice, key entry, connection testing, local data paths, and your first document. Reopen it from **Providers → Open the step-by-step setup guide**.
 - **Editorial themes, local fonts** — a deep-charcoal dark theme with warm gold accents and a clean light theme, using locally bundled Newsreader, Inter, and JetBrains Mono.
 
@@ -103,7 +105,7 @@ For a systemd unit, use `Environment=` lines with the same names, for example `E
 | Providers & keys | Glossary & export |
 | :---: | :---: |
 | [![Providers setup](docs/media/providers-setup.png)](docs/media/providers-setup.png) | [![Glossary and export](docs/media/features-glossary-history.png)](docs/media/features-glossary-history.png) |
-| **DeepSeek, OpenRouter, xAI, and local endpoints.** Keys are masked and saved locally; the local engine is active. | **Enforce terminology, then export.** Lock glossary terms (including keep-unchanged entries) and open the ten-format export menu. |
+| **DeepSeek, OpenRouter, xAI, and local endpoints.** Keys are masked and saved locally; the local engine is active. | **Enforce terminology, then export.** Lock glossary terms (including keep-unchanged entries) and open the format menu. |
 
 *All screenshots and the demo use the built-in Custom / Local provider pointed at a local OpenAI-compatible mock endpoint with original sample content. No hosted model, real API key, or personal document was used.*
 
@@ -151,7 +153,7 @@ The built UI uses relative asset and API URLs, so it can be served under a subpa
 .venv/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
 cd backend
-../.venv/bin/pytest -q        # 116 tests
+../.venv/bin/pytest -q        # 124 tests
 
 cd ../frontend
 npm run typecheck
@@ -174,7 +176,7 @@ upload / paste / camera photo
    editable output blocks ──► local SQLite history
              │
              ▼
-   exporters: DOCX · PDF · Markdown · TXT · HTML · SRT · VTT · XLSX · CSV · JSON
+   exporters: DOCX · ODT · PPTX · PDF · EPUB · Markdown · TXT · HTML · JSON · YAML · PO · RTF · SRT · VTT · XLSX · CSV · Image
 ```
 
 | Layer | Where it lives | Responsibility |
@@ -183,7 +185,7 @@ upload / paste / camera photo
 | Parsers | `backend/app/parsers/` | Format detection, structure extraction, OCR fallback, typed blocks |
 | Translation | `backend/app/translators/` | Context-aware chunking, prompts, provider HTTP client, block engine |
 | Interface | `frontend/src/` | React + TypeScript + Tailwind workspace, camera capture, setup guide, SSE client |
-| Local state | `backend/data/` | `config.json` (keys, providers, setup flag; `0600`) and `glossaria.sqlite3` |
+| Local state | `backend/data/` | `config.json` (keys, providers, setup flag; `0600`), `glossaria.sqlite3`, and retained originals under `sources/` |
 
 Interactive FastAPI docs are available at `/docs` while the server is running. The backend test suite covers parsing, chunking, providers, exporters, jobs, history, setup, language detection, telemetry guards, and more; the frontend test suite covers new-translation navigation, and the frontend is type-checked with `tsc`.
 
@@ -192,27 +194,27 @@ Interactive FastAPI docs are available at `/docs` while the server is running. T
 | Input | What Glossaria preserves |
 | --- | --- |
 | **PDF** `.pdf` | Text blocks, font-size/bold heading heuristics, detectable tables, page numbers; scanned pages use OCR |
-| **Word** `.docx` | Headings, paragraphs, lists, tables, quotes, monospace/code paragraphs; headers/footers/footnotes are flagged |
+| **Word** `.docx` | Headings, paragraphs, lists, tables, quotes, monospace/code paragraphs, headers/footers, footnotes, and text boxes |
 | **OpenDocument** `.odt` | Headings, paragraphs, lists, tables, title/page metadata |
 | **PowerPoint** `.pptx` | Slide titles, bullets with levels, tables, speaker notes; pictures/charts are flagged |
 | **Excel / CSV** `.xlsx`, `.xlsm`, `.csv`, `.tsv` | Sheet tables, cached values, headers, delimiter sniffing, row caps with warnings |
 | **Markdown** `.md`, `.markdown`, `.mdown` | Headings, lists, tables, quotes, fenced code, YAML front matter |
 | **HTML** `.html`, `.htm`, `.xhtml` | Headings, paragraphs, nested lists, tables/captions, `<pre>` code, quotes; scripts/styles dropped |
-| **EPUB / RTF** `.epub`, `.rtf` | Chapters in spine order; RTF paragraphs and list heuristics (advanced RTF formatting is flagged) |
+| **EPUB / RTF** `.epub`, `.rtf` | EPUB chapters in spine order plus nav/NCX labels; RTF paragraphs and list heuristics (advanced RTF formatting is flagged) |
 | **Subtitles** `.srt`, `.vtt` | Cue text and timestamps normalized to `HH:MM:SS.mmm`; cue tags cleaned |
 | **Localization** `.json`, `.yaml`, `.yml`, `.po`, `.pot` | Key paths, string leaves, PO contexts; nesting kept for reconstruction |
 | **Plain text** `.txt`, `.text`, `.log` | Paragraphs and heuristic bullet/numbered lists |
 | **Images & camera** `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.gif` + mobile capture | Local OCR paragraphs and an OCR-accuracy note |
-| **Exports** | `.docx`, `.pdf`, `.md`, `.txt`, `.html`, `.srt`, `.vtt`, `.xlsx`, `.csv`, `.json` |
+| **Exports** | Original format by default: `.docx`, `.odt`, `.pptx`, `.pdf`, `.epub`, `.md`, `.txt`, `.html`, `.json`, `.yaml`, `.po`, `.rtf`, `.srt`, `.vtt`, `.xlsx`, `.csv`, and images |
 
-The default export follows the input format; use the chevron in **Export** to choose any of the ten formats. ODT, PPTX, RTF, EPUB, YAML, PO, and images map their default to the closest clean format (`.docx`, `.html`, `.json`, or `.txt`). Exports are refused with a clear message while any block is unfinished or failed.
+The default export uses the original document format and reconstructs from the retained source file. Use the chevron in **Export** to choose another format. Partial translations can be exported at any time; unfinished blocks keep their original text. PDF exports warn when image-only scanned pages or rotated text were left in place.
 
 ## Good to Know
 
 - **Local-first, not multi-user.** The default bind is `127.0.0.1`. If you expose it on a network, add authentication: anyone who can reach the API can use saved keys, start translations, and read history.
 - **Camera context.** In-app live camera capture requires HTTPS or localhost. Over plain HTTP (for example, a phone on your LAN) Glossaria uses the native camera input instead.
 - **OCR and PDF structure are best-effort.** Heading/table detection is heuristic and OCR errors are possible; both are surfaced in parsing notes. Inline emphasis is flattened; code blocks are intentionally not translated.
-- **Your data, your reset.** Uploads and camera captures are parsed in memory; extracted text and translations land in `backend/data/glossaria.sqlite3` when you translate. Remove the data folder (or `GLOSSARIA_DATA_DIR`) to reset history, config, keys, and the first-run flag; back it up first if you want to keep saved translations.
+- **Your data, your reset.** Extracted text and translations land in `backend/data/glossaria.sqlite3`, and the original uploaded file is retained under `backend/data/sources/` so format-preserving export can rebuild it. Deleting a translation removes its retained original. Remove the data folder (or `GLOSSARIA_DATA_DIR`) to reset history, config, keys, and the first-run flag; back it up first if you want to keep saved translations.
 - **Keys are write-only from the UI.** Test Connection sends a small request to the selected provider/model and consumes a few tokens. Saved keys are never echoed back by the API.
 
 <p align="center"><sub>Glossaria — a local document atelier.</sub></p>

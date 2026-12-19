@@ -206,11 +206,12 @@ export const api = {
 
   async exportDocument(payload: {
     format: string;
+    job_id?: string;
     document: ParsedDocument;
     output_blocks: OutputBlock[];
     title?: string;
     target_language?: string;
-  }): Promise<{ blob: Blob; filename: string }> {
+  }): Promise<{ blob: Blob; filename: string; notice?: string }> {
     let response: Response;
     try {
       response = await fetch('api/export', jsonInit('POST', payload));
@@ -219,6 +220,7 @@ export const api = {
     }
     if (!response.ok) throw await errorFromResponse(response);
     const blob = await response.blob();
+    const notice = response.headers.get('X-Glossaria-Notice') || undefined;
     const encoded = response.headers.get('X-Glossaria-Filename');
     let filename = `${(payload.title || 'translation').replace(/[^\w.-]+/g, '-')}.${payload.format}`;
     if (encoded) {
@@ -228,7 +230,7 @@ export const api = {
         // keep the fallback name
       }
     }
-    return { blob, filename };
+    return { blob, filename, notice };
   },
 };
 

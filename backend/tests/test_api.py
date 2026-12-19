@@ -162,11 +162,14 @@ def test_health_languages_and_formats(api_client: TestClient):
     assert [style["id"] for style in languages["styles"]] == ["natural", "formal", "technical", "literary", "concise"]
     formats = api_client.get("/api/formats").json()
     assert {item["id"] for item in formats["exports"]} == {
-        "docx", "pdf", "md", "txt", "html", "json", "srt", "vtt", "xlsx", "csv"
+        "docx", "odt", "pptx", "pdf", "epub", "md", "txt", "html", "json",
+        "yaml", "po", "rtf", "image", "srt", "vtt", "xlsx", "csv",
     }
     assert "pdf" in formats["registered_parsers"] and "image" in formats["registered_parsers"]
     assert formats["defaults"]["srt"] == "srt"
-    assert formats["defaults"]["yaml"] == "json"
+    assert formats["defaults"]["yaml"] == "yaml"
+    assert formats["defaults"]["epub"] == "epub"
+    assert formats["defaults"]["pdf"] == "pdf"
 
 
 # ---------------------------------------------------------------------------
@@ -480,15 +483,16 @@ def test_translation_job_streams_exports_and_supports_history_edits(api_client: 
     assert docx_response.content[:2] == b"PK"
     assert docx_response.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
 
-    # Export refuses incomplete output rather than silently dropping blocks.
+    # Partial exports substitute translated blocks and keep original text for the rest.
     incomplete = json.loads(json.dumps(record["output_blocks"]))
     incomplete[1]["status"] = "pending"
     incomplete[1]["text"] = ""
     export_payload["format"] = "md"
     export_payload["output_blocks"] = incomplete
-    refused = api_client.post("/api/export", json=export_payload)
-    assert refused.status_code == 409
-    assert "not translated" in refused.json()["detail"]
+    partial = api_client.post("/api/export", json=export_payload)
+    assert partial.status_code == 200
+    assert "# FR: Heading" in partial.text
+    assert "This is the first paragraph, written in English for translation testing." in partial.text
 
     # PATCH persists an inline edit and an updated title.
     edited_blocks = json.loads(json.dumps(record["output_blocks"]))
@@ -645,7 +649,7 @@ def test_export_endpoint_unicode_filename_and_unsupported_format(api_client: Tes
     disposition = response.headers["content-disposition"]
     assert "filename*=UTF-8''" in disposition
     assert "R%C3%A9sum%C3%A9" in disposition
-    payload["format"] = "epub"
+    payload["format"] = "not-a-format"
     unsupported = api_client.post("/api/export", json=payload)
     assert unsupported.status_code == 422
     assert "Unsupported export format" in unsupported.json()["detail"]

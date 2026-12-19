@@ -162,15 +162,17 @@ def _ocr_rapid(image: Any) -> list[tuple[str, tuple[float, float, float, float]]
     return items
 
 
-def _group_paragraphs(items: list[tuple[str, tuple[float, float, float, float]]]) -> list[str]:
-    """Join OCR lines into paragraphs using vertical gaps and sentence endings."""
+def _group_paragraph_items(
+    items: list[tuple[str, tuple[float, float, float, float]]],
+) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Join OCR lines into paragraphs, keeping each paragraph's bounding box."""
     if not items:
         return []
     items = sorted(items, key=lambda item: (item[1][1], item[1][0]))
     heights = sorted(max(1.0, box[3] - box[1]) for _, box in items)
     median_height = heights[len(heights) // 2] if heights else 20.0
-    paragraphs: list[list[str]] = []
-    current: list[str] = []
+    paragraphs: list[list[tuple[str, tuple[float, float, float, float]]]] = []
+    current: list[tuple[str, tuple[float, float, float, float]]] = []
     last_box: tuple[float, float, float, float] | None = None
     for text, box in items:
         text = re.sub(r"\s+", " ", text).strip()
@@ -178,16 +180,33 @@ def _group_paragraphs(items: list[tuple[str, tuple[float, float, float, float]]]
             continue
         if last_box is not None and current:
             gap = box[1] - last_box[3]
-            prev_text = current[-1] if current else ""
+            prev_text = current[-1][0] if current else ""
             prev_ends_sentence = bool(re.search(r"[.!?。！？:：;；]$", prev_text))
             if gap > median_height * 0.85 and (gap > median_height * 1.25 or prev_ends_sentence):
                 paragraphs.append(current)
                 current = []
-        current.append(text)
+        current.append((text, box))
         last_box = box
     if current:
         paragraphs.append(current)
-    return [" ".join(lines).strip() for lines in paragraphs if " ".join(lines).strip()]
+    result: list[tuple[str, tuple[float, float, float, float]]] = []
+    for paragraph in paragraphs:
+        text = " ".join(line for line, _ in paragraph).strip()
+        if not text:
+            continue
+        bbox = (
+            min(box[0] for _, box in paragraph),
+            min(box[1] for _, box in paragraph),
+            max(box[2] for _, box in paragraph),
+            max(box[3] for _, box in paragraph),
+        )
+        result.append((text, bbox))
+    return result
+
+
+def _group_paragraphs(items: list[tuple[str, tuple[float, float, float, float]]]) -> list[str]:
+    """Join OCR lines into paragraphs using vertical gaps and sentence endings."""
+    return [text for text, _ in _group_paragraph_items(items)]
 
 
 def ocr_image_lines(image: Any) -> list[str]:
@@ -208,6 +227,28 @@ def ocr_image_paragraphs(image: Any) -> list[str]:
         if raw_lines:
             return ["\n".join(raw_lines)]
     return paragraphs
+
+
+def ocr_image_paragraph_boxes(
+    image: Any,
+) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Return OCR paragraphs together with their bounding boxes for in-place export."""
+    if _tesseract_available():
+        items = _ocr_with_tesseract(image)
+    else:
+        items = _ocr_rapid(image)
+    grouped = _group_paragraph_items(items)
+    if not grouped:
+        raw_lines = _normalize_ocr_lines([text for text, _ in items])
+        if raw_lines and items:
+            bbox = (
+                min(box[0] for _, box in items),
+                min(box[1] for _, box in items),
+                max(box[2] for _, box in items),
+                max(box[3] for _, box in items),
+            )
+            return [("\n".join(raw_lines), bbox)]
+    return grouped
 
 
 def ocr_bytes(data: bytes) -> list[str]:

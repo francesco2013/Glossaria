@@ -99,6 +99,8 @@ class ParsedDocument(BaseModel):
     default_export: str = "txt"
     # Opaque, exporter-specific source information (structured trees, PO entries, sheet names…).
     source_data: dict[str, Any] | None = None
+    # Server-generated id for the retained original file (staged upload or saved job source).
+    source_id: str | None = None
 
 
 class CreateJobRequest(BaseModel):
@@ -131,8 +133,9 @@ class ProviderTestRequest(BaseModel):
 
 class ExportRequest(BaseModel):
     format: str
-    document: ParsedDocument
-    output_blocks: list[OutputBlock]
+    job_id: str | None = None
+    document: ParsedDocument | None = None
+    output_blocks: list[OutputBlock] | None = None
     title: str | None = None
     target_language: str | None = None
 

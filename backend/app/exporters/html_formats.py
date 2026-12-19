@@ -6,6 +6,7 @@ import html
 import re
 
 from app.exporters.base import ExportContext, ExporterError, register_exporter
+from app.exporters.html_inplace import export_html_inplace
 from app.exporters.helpers import (
     ListCounter,
     is_rtl_language,
@@ -13,6 +14,7 @@ from app.exporters.helpers import (
     subtitle_time_range,
     table_rows,
 )
+from app.exporters.pdf_inplace import export_pdf_inplace
 
 _CSS = """
 :root { color-scheme: light; }
@@ -295,11 +297,21 @@ def render_html(ctx: ExportContext) -> str:
 
 @register_exporter("html")
 def export_html(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "html":
+        try:
+            return export_html_inplace(ctx)
+        except ExporterError:
+            pass
     return render_html(ctx).encode("utf-8")
 
 
 @register_exporter("pdf")
 def export_pdf(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "pdf":
+        try:
+            return export_pdf_inplace(ctx)
+        except ExporterError:
+            pass
     try:
         from weasyprint import HTML
     except Exception as exc:  # pragma: no cover - optional system dependency

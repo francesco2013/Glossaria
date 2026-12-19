@@ -12,6 +12,7 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 from app.exporters.base import ExportContext, ExporterError, register_exporter
+from app.exporters.docx_inplace import export_docx_inplace
 from app.exporters.helpers import (
     ListCounter,
     is_rtl_language,
@@ -159,6 +160,11 @@ def _setup_styles(doc: Document) -> None:
 
 @register_exporter("docx")
 def export_docx(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "docx":
+        try:
+            return export_docx_inplace(ctx)
+        except ExporterError:
+            pass
     try:
         doc = Document()
     except Exception as exc:  # pragma: no cover

@@ -18,6 +18,7 @@ from app.models import (
     TranslationSettings,
 )
 from app.services.history import HistoryStore, utc_now
+from app.services.sources import SourceStore
 from app.translators.chunker import build_chunks, build_retry_chunks, needs_translation
 from app.translators.engine import FatalTranslationError, TranslationEngine
 from app.translators.providers import (
@@ -170,9 +171,15 @@ def initial_output_blocks(blocks: list[Block]) -> list[OutputBlock]:
 
 
 class JobManager:
-    def __init__(self, history: HistoryStore, providers: ProviderStore):
+    def __init__(
+        self,
+        history: HistoryStore,
+        providers: ProviderStore,
+        sources: SourceStore | None = None,
+    ):
         self.history = history
         self.providers = providers
+        self.sources = sources
         self.jobs: dict[str, Job] = {}
 
     # -- helpers --------------------------------------------------------
@@ -371,17 +378,31 @@ class JobManager:
         if not translatable:
             raise JobError("This document has no translatable content.")
         job_id = uuid.uuid4().hex
+        source_claimed = False
+        original_source_id = document.source_id
+        if self.sources is not None and original_source_id:
+            if not self.sources.claim(original_source_id, job_id):
+                raise JobError(
+                    "The original file is no longer available. Upload the document again before translating it."
+                )
+            source_claimed = True
+            document = document.model_copy(update={"source_id": job_id})
         output = initial_output_blocks(document.blocks)
         title = (request.title or document.title or "Untitled translation").strip()[:250]
-        self.history.create(
-            record_id=job_id,
-            document=document,
-            settings=settings,
-            output_blocks=output,
-            title=title,
-            provider_model=effective.model,
-            status="running",
-        )
+        try:
+            self.history.create(
+                record_id=job_id,
+                document=document,
+                settings=settings,
+                output_blocks=output,
+                title=title,
+                provider_model=effective.model,
+                status="running",
+            )
+        except Exception:
+            if source_claimed and self.sources is not None:
+                self.sources.delete(job_id)
+            raise
         job = Job(
             id=job_id,
             title=title,
@@ -397,6 +418,8 @@ class JobManager:
         chunks = build_chunks(document.blocks, settings)
         if not chunks:
             self.history.delete(job_id)
+            if source_claimed and self.sources is not None:
+                self.sources.delete(job_id)
             raise JobError("This document has no translatable content.")
         self.jobs[job_id] = job
         self._begin_run(job, chunks)

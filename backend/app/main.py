@@ -33,6 +33,8 @@ from app.models import (
     CreateJobRequest,
     ExportRequest,
     HistoryUpdate,
+    OutputBlock,
+    ParsedDocument,
     ProviderTestRequest,
     ProviderUpdate,
     RetryRequest,
@@ -40,6 +42,7 @@ from app.models import (
 from app.parsers import ParserError, UnsupportedFormatError, parse_bytes, parse_pasted_text, registered_formats
 from app.services.history import HistoryStore
 from app.services.jobs import JobConflictError, JobError, JobManager, JobNotFoundError
+from app.services.sources import SourceStore
 from app.translators.providers import (
     PRESETS,
     ProviderConfigError,
@@ -79,7 +82,8 @@ def create_app(
 ) -> FastAPI:
     history = history_store or HistoryStore(get_database_path())
     providers = provider_store or ProviderStore(get_config_path())
-    manager = JobManager(history, providers)
+    sources = SourceStore(Path(history.path).resolve().parent / "sources")
+    manager = JobManager(history, providers, sources)
 
     def _setup_state() -> dict[str, Any]:
         """First-run guide state plus the exact local paths used for storage."""
@@ -100,6 +104,12 @@ def create_app(
                 logger.info("Marked %s interrupted translation(s) from a previous run as cancelled.", interrupted)
         except Exception:
             logger.exception("Could not mark interrupted translations")
+        try:
+            removed = sources.cleanup_staging()
+            if removed:
+                logger.info("Removed %s stale staged upload(s).", removed)
+        except Exception:
+            logger.exception("Could not clean up staged uploads")
         yield
 
     # FastAPI >= 0.168 can auto-configure OpenTelemetry exporters from the
@@ -129,6 +139,7 @@ def create_app(
     application.state.history = history
     application.state.providers = providers
     application.state.manager = manager
+    application.state.sources = sources
 
     application.add_middleware(
         CORSMiddleware,
@@ -236,6 +247,7 @@ def create_app(
                     raise HTTPException(status_code=415, detail=str(exc)) from exc
                 except ParserError as exc:
                     raise HTTPException(status_code=422, detail=str(exc)) from exc
+                document.source_id = await asyncio.to_thread(sources.stage, data)
                 return document.model_dump(mode="json")
             if text is not None:
                 if not text.strip():
@@ -256,6 +268,7 @@ def create_app(
                     document = await asyncio.to_thread(parse_pasted_text, text, normalized_hint)
                 except ParserError as exc:
                     raise HTTPException(status_code=422, detail=str(exc)) from exc
+                document.source_id = await asyncio.to_thread(sources.stage, text.encode("utf-8"))
                 return document.model_dump(mode="json")
             raise HTTPException(status_code=400, detail="Provide a file to upload or text to paste.")
         except HTTPException:
@@ -487,6 +500,7 @@ def create_app(
             raise HTTPException(status_code=404, detail="Translation not found.")
         manager.forget(record_id)
         history.delete(record_id)
+        await asyncio.to_thread(sources.delete, record_id)
         return {"ok": True, "id": record_id}
 
     # ------------------------------------------------------------------
@@ -494,14 +508,37 @@ def create_app(
     # ------------------------------------------------------------------
     @application.post("/api/export")
     async def export_endpoint(payload: ExportRequest) -> Response:
+        document = payload.document
+        output_blocks = payload.output_blocks
+        target_language = payload.target_language
+        title = payload.title
+        source_bytes: bytes | None = None
+        if payload.job_id:
+            record = await asyncio.to_thread(history.get, payload.job_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail="Translation not found.")
+            document = ParsedDocument.model_validate(record["document"])
+            if output_blocks is None:
+                output_blocks = [
+                    OutputBlock.model_validate(item) for item in record["output_blocks"]
+                ]
+            title = title or record.get("title")
+            target_language = target_language or (record.get("settings") or {}).get("target_language")
+            source_bytes = await asyncio.to_thread(sources.read, payload.job_id)
+        if document is None or output_blocks is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Provide job_id, or both document and output_blocks.",
+            )
         try:
             data, extension, media_type = await asyncio.to_thread(
                 export_document,
                 payload.format,
-                payload.document,
-                payload.output_blocks,
-                title=payload.title,
-                target_language=payload.target_language,
+                document,
+                output_blocks,
+                title=title,
+                target_language=target_language,
+                source_bytes=source_bytes,
             )
         except ExporterError as exc:
             status = 409 if exc.code == "incomplete" else 422
@@ -512,8 +549,18 @@ def create_app(
                 status_code=500,
                 detail=f"Export failed because of an unexpected error ({type(exc).__name__}).",
             ) from exc
-        title = (payload.title or payload.document.title or "Translated document").strip()
-        fallback, pretty_name = _safe_download_name(title, payload.target_language, extension)
+        title = (title or document.title or "Translated document").strip()
+        fallback, pretty_name = _safe_download_name(title, target_language, extension)
+        notices: list[str] = []
+        if payload.format.lower().lstrip(".") == "pdf":
+            if any(block.attrs.get("ocr") for block in document.blocks):
+                notices.append(
+                    "This PDF has image-only pages without extractable text; those pages were kept as-is."
+                )
+            if any(int(block.attrs.get("rotation", 0) or 0) != 0 for block in document.blocks):
+                notices.append(
+                    "Rotated PDF text blocks were left in place to avoid misplacing translated text."
+                )
         headers = {
             "Content-Disposition": (
                 f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(pretty_name, safe="")}'
@@ -521,6 +568,8 @@ def create_app(
             "Content-Length": str(len(data)),
             "X-Glossaria-Filename": quote(pretty_name, safe=""),
         }
+        if notices:
+            headers["X-Glossaria-Notice"] = " ".join(notices)
         return Response(content=data, media_type=media_type, headers=headers)
 
     # ------------------------------------------------------------------

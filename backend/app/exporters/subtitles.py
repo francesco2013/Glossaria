@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import html
 import re
 
 from app.exporters.base import ExportContext, ExporterError, register_exporter
-from app.exporters.helpers import table_text
+from app.exporters.helpers import distribute_text, table_text
 from app.models import OutputBlock
+from app.parsers.utils import decode_bytes
 
 _TIME_RE = re.compile(r"^(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})(?:[.,](\d{1,3}))?$")
+_MARKUP_RE = re.compile(r"(<[^>]+>|\{\\[^}]*\})")
 
 
 def _to_ms(value: str | None) -> int | None:
@@ -104,11 +107,139 @@ def _render(ctx: ExportContext, *, vtt: bool) -> bytes:
     return ("\n\n".join(blocks) + "\n").encode("utf-8")
 
 
+def _decode_subtitle_source(ctx: ExportContext) -> tuple[str, str, str]:
+    if ctx.source_bytes is None:
+        raise ExporterError("The original subtitle source is not available.")
+    text, encoding = decode_bytes(
+        ctx.source_bytes,
+        preferred=ctx.document.metadata.encoding,
+    )
+    newline = "\r\n" if "\r\n" in text else "\n"
+    return text, encoding, newline
+
+
+def _encode_subtitle_text(text: str, encoding: str, newline: str) -> bytes:
+    rendered = text.replace("\n", newline)
+    try:
+        return rendered.encode(encoding or "utf-8")
+    except Exception:
+        return rendered.encode("utf-8")
+
+
+def _replace_subtitle_body(
+    chunk: str,
+    translated: str,
+) -> str:
+    lines = chunk.split("\n")
+    timing_pos = next((index for index, line in enumerate(lines) if "-->" in line), None)
+    if timing_pos is None:
+        return chunk
+    raw_body = "\n".join(lines[timing_pos + 1 :])
+    tokens = _MARKUP_RE.split(raw_body)
+    text_indexes = [
+        index
+        for index, token in enumerate(tokens)
+        if token and not _MARKUP_RE.fullmatch(token)
+    ]
+    if not text_indexes:
+        return chunk
+    chunks = distribute_text([tokens[index] for index in text_indexes], html.escape(translated or "", quote=False))
+    for index, chunk_text in zip(text_indexes, chunks):
+        tokens[index] = chunk_text
+    body = "".join(tokens)
+    return "\n".join(lines[: timing_pos + 1] + body.split("\n"))
+
+
+def export_srt_inplace(ctx: ExportContext) -> bytes:
+    text, encoding, newline = _decode_subtitle_source(ctx)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    chunks = re.split(r"\n[ \t]*\n+", normalized)
+    translated_cues = {
+        block.attrs.get("cue_index"): block.text or ""
+        for block in ctx.blocks
+        if block.status == "done" and block.type == "subtitle"
+    }
+    if not translated_cues:
+        return ctx.source_bytes or b""
+    cue_index = 0
+    output: list[str] = []
+    for chunk in chunks:
+        lines = chunk.split("\n")
+        if not any(line.strip() for line in lines):
+            continue
+        timing_pos = next((index for index, line in enumerate(lines) if "-->" in line), None)
+        if timing_pos is None:
+            output.append(chunk)
+            continue
+        body = [line for line in lines[timing_pos + 1 :] if line.strip()]
+        if body:
+            if cue_index in translated_cues:
+                output.append(_replace_subtitle_body(chunk, translated_cues[cue_index]))
+            else:
+                output.append(chunk)
+            cue_index += 1
+        else:
+            output.append(chunk)
+    rendered = "\n\n".join(output) + "\n"
+    return _encode_subtitle_text(rendered, encoding, newline)
+
+
+def export_vtt_inplace(ctx: ExportContext) -> bytes:
+    text, encoding, newline = _decode_subtitle_source(ctx)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip()
+    raw_blocks = re.split(r"\n[ \t]*\n+", normalized)
+    if not raw_blocks or not raw_blocks[0].lstrip().startswith("WEBVTT"):
+        raise ExporterError("The original WebVTT file is no longer readable.")
+    translated_cues = {
+        block.attrs.get("cue_index"): block.text or ""
+        for block in ctx.blocks
+        if block.status == "done" and block.type == "subtitle"
+    }
+    if not translated_cues:
+        return ctx.source_bytes or b""
+    output = [raw_blocks[0]]
+    cue_index = 0
+    for raw_chunk in raw_blocks[1:]:
+        chunk = raw_chunk.strip("\n")
+        if not chunk.strip():
+            continue
+        chunk_lines = chunk.split("\n")
+        first = chunk_lines[0].strip()
+        if first.startswith(("NOTE", "STYLE", "REGION")):
+            output.append(chunk)
+            continue
+        timing_pos = next((index for index, line in enumerate(chunk_lines[:3]) if "-->" in line), None)
+        if timing_pos is None:
+            output.append(chunk)
+            continue
+        body = [line for line in chunk_lines[timing_pos + 1 :] if line.strip()]
+        if body:
+            if cue_index in translated_cues:
+                output.append(_replace_subtitle_body(chunk, translated_cues[cue_index]))
+            else:
+                output.append(chunk)
+            cue_index += 1
+        else:
+            output.append(chunk)
+    rendered = "\n\n".join(output) + "\n"
+    return _encode_subtitle_text(rendered, encoding, newline)
+
+
 @register_exporter("srt")
 def export_srt(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "srt":
+        try:
+            return export_srt_inplace(ctx)
+        except ExporterError:
+            pass
     return _render(ctx, vtt=False)
 
 
 @register_exporter("vtt")
 def export_vtt(ctx: ExportContext) -> bytes:
+    if ctx.source_bytes is not None and ctx.document.format == "vtt":
+        try:
+            return export_vtt_inplace(ctx)
+        except ExporterError:
+            pass
     return _render(ctx, vtt=True)

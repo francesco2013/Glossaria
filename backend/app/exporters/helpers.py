@@ -81,3 +81,48 @@ def heading_marker(level: int | None) -> str:
 
 def safe_language(code: str | None) -> str:
     return re.sub(r"[^A-Za-z0-9-]", "", code or "") or "en"
+
+
+def distribute_text(segments: list[str], translated: str) -> list[str]:
+    """Split translated text across existing formatted text segments.
+
+    In-place exporters keep original runs/text nodes (and therefore their
+    bold/italic/colour/link styling). This helper assigns the translation
+    across those segments in proportion to the original segment lengths,
+    preferring whitespace boundaries so words are not split when possible.
+    """
+    if not segments:
+        return []
+    if len(segments) == 1:
+        return [translated]
+    weights = [max(1, len(segment.strip())) if segment.strip() else 0 for segment in segments]
+    total_weight = sum(weights)
+    if total_weight <= 0:
+        weights = [1] * len(segments)
+        total_weight = len(segments)
+    boundaries = [0]
+    cumulative = 0
+    length = len(translated)
+    window = max(1, min(24, max(1, length // 12)))
+    for weight in weights[:-1]:
+        cumulative += weight
+        target = round(cumulative / total_weight * length)
+        lower = boundaries[-1]
+        upper = length
+        if target < lower:
+            target = lower
+        if target > upper:
+            target = upper
+        best = target
+        for delta in range(window + 1):
+            right = target + delta
+            if right < upper and translated[right - 1 : right].isspace():
+                best = right
+                break
+            left = target - delta
+            if left > lower and translated[left - 1 : left].isspace():
+                best = left
+                break
+        boundaries.append(max(boundaries[-1], min(upper, best)))
+    boundaries.append(length)
+    return [translated[boundaries[index] : boundaries[index + 1]] for index in range(len(segments))]

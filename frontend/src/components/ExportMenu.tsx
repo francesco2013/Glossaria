@@ -9,6 +9,7 @@ import { Spinner } from './ui';
 interface ExportMenuProps {
   document: ParsedDocument;
   outputBlocks: OutputBlock[];
+  jobId: string | null;
   title: string;
   targetLanguage: string | null;
   formats: ExportFormat[];
@@ -33,6 +34,7 @@ function triggerDownload(blob: Blob, filename: string) {
 export function ExportMenu({
   document: parsedDocument,
   outputBlocks,
+  jobId,
   title,
   targetLanguage,
   formats,
@@ -71,8 +73,9 @@ export function ExportMenu({
     if (disabled || busyFormat) return;
     setBusyFormat(formatId);
     try {
-      const { blob, filename } = await api.exportDocument({
+      const { blob, filename, notice } = await api.exportDocument({
         format: formatId,
+        job_id: jobId || undefined,
         document: parsedDocument,
         output_blocks: outputBlocks,
         title,
@@ -85,6 +88,13 @@ export function ExportMenu({
         title: `Exported ${format?.label || formatId}`,
         description: filename,
       });
+      if (notice) {
+        toast({
+          kind: 'info',
+          title: 'Export note',
+          description: notice,
+        });
+      }
     } catch (error) {
       toast({
         kind: 'error',
@@ -155,7 +165,8 @@ export function ExportMenu({
             </button>
           ))}
           <p className="px-2.5 pb-1 pt-1.5 text-[10px] leading-relaxed text-faint">
-            Matching format is selected by default. Word, PDF, and HTML keep headings, lists, and tables.
+            The original format is selected by default and preserves the source layout, styles, and images.
+            Other formats remain available.
           </p>
         </div>
       ) : null}

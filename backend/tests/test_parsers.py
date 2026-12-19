@@ -421,7 +421,7 @@ def test_odt_parser_lists_tables_and_metadata():
     doc = parse_bytes(_minimal_odt(), "notes.odt")
     assert doc.format == "odt"
     assert doc.title == "ODT Sample Title"
-    assert doc.default_export == "docx"
+    assert doc.default_export == "odt"
     assert doc.metadata.page_count == 2
     assert doc.metadata.page_count_estimated is False
     assert doc.blocks[0].type == "heading" and doc.blocks[0].text == "Report Heading"
@@ -462,7 +462,7 @@ def test_pptx_parser_slides_tables_notes_and_media_warning():
 
     doc = parse_bytes(buffer.getvalue(), "deck.pptx")
     assert doc.format == "pptx"
-    assert doc.default_export == "docx"
+    assert doc.default_export == "pptx"
     assert doc.metadata.page_count == 1
     assert doc.metadata.page_count_estimated is False
     assert doc.blocks[0].type == "heading" and doc.blocks[0].text == "Opening Slide"
@@ -594,7 +594,7 @@ def test_epub_parser_reads_spine_in_order(tmp_path: Path):
     doc = parse_bytes(_epub_bytes(tmp_path), "book.epub")
     assert doc.format == "epub"
     assert doc.title == "A Small EPUB"
-    assert doc.default_export == "html"
+    assert doc.default_export == "epub"
     texts = [block.text for block in doc.blocks]
     assert "Chapter One" in texts
     assert "The first chapter has a paragraph." in texts
@@ -613,7 +613,7 @@ def test_rtf_parser_returns_paragraphs_with_warning():
     )
     doc = parse_bytes(rtf.encode("latin-1"), "letter.rtf")
     assert doc.format == "rtf"
-    assert doc.default_export == "docx"
+    assert doc.default_export == "rtf"
     paragraphs = [block.text for block in doc.blocks if block.type == "paragraph"]
     assert any("Hello from an RTF document." in text for text in paragraphs)
     assert any("second paragraph" in text for text in paragraphs)
@@ -657,7 +657,7 @@ def test_yaml_parser_handles_nested_data_and_empty_values():
     yaml_text = "title: Hola mundo\nsections:\n  - name: First section\n    description: ''\n  - name: Second section\n"
     doc = parse_bytes(yaml_text.encode(), "strings.yaml")
     assert doc.format == "yaml"
-    assert doc.default_export == "json"
+    assert doc.default_export == "yaml"
     texts = [block.text for block in doc.blocks]
     assert "Hola mundo" in texts
     assert "First section" in texts
@@ -681,7 +681,7 @@ def test_po_parser_includes_plurals_and_skips_obsolete_entries():
     )
     doc = parse_bytes(po.encode(), "messages.po")
     assert doc.format == "po"
-    assert doc.default_export == "json"
+    assert doc.default_export == "po"
     texts = [block.text for block in doc.blocks]
     assert texts == ["Save", "Open", "One file", "%d files", "Fuzzy entry"]
     assert all(block.type == "key_value" for block in doc.blocks)
@@ -705,7 +705,7 @@ def test_image_parser_uses_ocr_and_returns_paragraph_blocks(monkeypatch):
     )
     doc = parse_bytes(_png_bytes(), "scan.png")
     assert doc.format == "image"
-    assert doc.default_export == "txt"
+    assert doc.default_export == "image"
     assert [block.text for block in doc.blocks] == [
         "First recognized line.",
         "Second recognized paragraph.",

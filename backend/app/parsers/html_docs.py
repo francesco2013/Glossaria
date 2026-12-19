@@ -123,8 +123,12 @@ def _block(
     level: int | None = None,
     translate: bool = True,
     rows: list[list[str]] | None = None,
+    source: Tag | None = None,
     **kwargs: Any,
 ) -> Block:
+    attrs = dict(kwargs.pop("attrs", None) or {})
+    if source is not None:
+        attrs["html_path"] = _tag_path(source)
     return Block(
         id="",
         type=block_type,  # type: ignore[arg-type]
@@ -132,8 +136,26 @@ def _block(
         level=level,
         rows=rows,
         translatable=translate,
+        attrs=attrs,
         **kwargs,
     )
+
+
+def _tag_path(tag: Tag) -> list[int]:
+    parts: list[int] = []
+    current: Any = tag
+    while isinstance(current, Tag) and current.name:
+        parent = current.parent
+        if parent is None or not isinstance(parent, Tag) and not isinstance(parent, BeautifulSoup):
+            break
+        siblings = [child for child in parent.children if isinstance(child, Tag)]
+        try:
+            index = siblings.index(current)
+        except ValueError:
+            break
+        parts.append(index)
+        current = parent
+    return list(reversed(parts))
 
 
 def _handle_table(table: Tag, out: list[Block]) -> None:
@@ -141,7 +163,7 @@ def _handle_table(table: Tag, out: list[Block]) -> None:
     if caption is not None:
         cap_text = _text_of(caption, keep_breaks=False)
         if cap_text:
-            out.append(_block("caption", cap_text))
+            out.append(_block("caption", cap_text, source=caption))
     rows: list[list[str]] = []
     header_flags: list[bool] = []
     for tr in table.find_all("tr"):
@@ -163,7 +185,7 @@ def _handle_table(table: Tag, out: list[Block]) -> None:
             header_rows += 1
         else:
             break
-    out.append(_block("table", rows=rows, attrs={"header_rows": header_rows}))
+    out.append(_block("table", rows=rows, attrs={"header_rows": header_rows}, source=table))
 
 
 def _handle_code(pre: Tag, out: list[Block]) -> None:
@@ -183,7 +205,7 @@ def _handle_code(pre: Tag, out: list[Block]) -> None:
                 break
         if "data-lang" in code.attrs:
             attrs["language"] = str(code.attrs["data-lang"])
-    out.append(_block("code", text, translate=False, attrs=attrs))
+    out.append(_block("code", text, translate=False, attrs=attrs, source=pre))
 
 
 def _handle_block_element(tag: Tag, ctx: dict[str, Any], out: list[Block], state: dict[str, int]) -> None:
@@ -193,14 +215,14 @@ def _handle_block_element(tag: Tag, ctx: dict[str, Any], out: list[Block], state
     if name in _HEADING_TAGS:
         text = _text_of(tag, keep_breaks=False)
         if text:
-            out.append(_block("heading", text, level=int(name[1])))
+            out.append(_block("heading", text, level=int(name[1]), source=tag))
         return
     if name == "p":
         text = _text_of(tag, keep_breaks=True)
         if not text:
             return
         if ctx.get("caption"):
-            out.append(_block("caption", text))
+            out.append(_block("caption", text, source=tag))
         elif ctx.get("li"):
             out.append(
                 _block(
@@ -208,12 +230,13 @@ def _handle_block_element(tag: Tag, ctx: dict[str, Any], out: list[Block], state
                     text,
                     level=int(ctx.get("list_level", 1)),
                     ordered=bool(ctx.get("list_ordered")),
+                    source=tag,
                 )
             )
         elif ctx.get("quote"):
-            out.append(_block("quote", text))
+            out.append(_block("quote", text, source=tag))
         else:
-            out.append(_block("paragraph", text))
+            out.append(_block("paragraph", text, source=tag))
         return
     if name in ("ul", "ol"):
         _handle_list(tag, ordered=(name == "ol"), level=int(ctx.get("list_level", 0)) + 1, ctx=ctx, out=out, state=state)
@@ -233,7 +256,7 @@ def _handle_block_element(tag: Tag, ctx: dict[str, Any], out: list[Block], state
     if name == "figcaption":
         text = _text_of(tag, keep_breaks=False)
         if text:
-            out.append(_block("caption", text))
+            out.append(_block("caption", text, source=tag))
         return
     if name == "figure":
         _walk(tag, {**ctx, "caption": False}, out, state)
@@ -241,17 +264,17 @@ def _handle_block_element(tag: Tag, ctx: dict[str, Any], out: list[Block], state
     if name in ("dt",):
         text = _text_of(tag, keep_breaks=False)
         if text:
-            out.append(_block("key_value", text, key_path=None, attrs={"definition_term": True}))
+            out.append(_block("key_value", text, key_path=None, attrs={"definition_term": True}, source=tag))
         return
     if name in ("dd", "summary", "address", "legend"):
         text = _text_of(tag, keep_breaks=True)
         if text:
-            out.append(_block("paragraph", text))
+            out.append(_block("paragraph", text, source=tag))
         return
     if name == "img":
         alt = tag.get("alt")
         if alt and str(alt).strip():
-            out.append(_block("caption", str(alt).strip(), attrs={"image_alt": True}))
+            out.append(_block("caption", str(alt).strip(), attrs={"image_alt": True}, source=tag))
         return
     if name == "hr":
         return
@@ -282,7 +305,7 @@ def _handle_list_item(li: Tag, *, ordered: bool, level: int, ctx: dict[str, Any]
         text = _normalize_ws("".join(inline_buffer), keep_newlines=True)
         inline_buffer.clear()
         if text:
-            out.append(_block("list_item", text, level=level, ordered=ordered))
+            out.append(_block("list_item", text, level=level, ordered=ordered, source=li))
 
     for child in li.children:
         if isinstance(child, Comment):
@@ -327,7 +350,7 @@ def _walk(container: Tag, ctx: dict[str, Any], out: list[Block], state: dict[str
         if not text:
             return
         if ctx.get("caption"):
-            out.append(_block("caption", text))
+            out.append(_block("caption", text, source=container))
         elif ctx.get("li"):
             out.append(
                 _block(
@@ -335,12 +358,13 @@ def _walk(container: Tag, ctx: dict[str, Any], out: list[Block], state: dict[str
                     text,
                     level=int(ctx.get("list_level", 1)),
                     ordered=bool(ctx.get("list_ordered")),
+                    source=container,
                 )
             )
         elif ctx.get("quote"):
-            out.append(_block("quote", text))
+            out.append(_block("quote", text, source=container))
         else:
-            out.append(_block("paragraph", text))
+            out.append(_block("paragraph", text, source=container))
 
     for child in container.children:
         if isinstance(child, Comment):
@@ -358,7 +382,15 @@ def _walk(container: Tag, ctx: dict[str, Any], out: list[Block], state: dict[str
                 state["images"] += 1
                 alt = child.get("alt")
                 if alt:
-                    inline_buffer.append(" " + str(alt) + " ")
+                    flush_inline()
+                    out.append(
+                        _block(
+                            "caption",
+                            str(alt).strip(),
+                            attrs={"image_alt": True},
+                            source=child,
+                        )
+                    )
             elif name in ("iframe", "video", "audio", "object", "embed", "canvas"):
                 state["embeds"] += 1
             continue

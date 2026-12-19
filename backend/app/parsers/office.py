@@ -6,10 +6,12 @@ import io
 import re
 import zipfile
 from typing import Any, Iterator
-from xml.etree import ElementTree as ET
+
+from lxml import etree as ET
 
 from app.models import Block
 from app.parsers.base import ParserError, RawParse, register_parser
+from app.parsers.docx_xml import extract_part_blocks
 from app.parsers.utils import clean_inline, clean_text
 
 # ---------------------------------------------------------------------------
@@ -248,31 +250,47 @@ def parse_docx(data: bytes, filename: str | None) -> RawParse:
             "Could not read the DOCX file. It may be corrupt or not a real Word document. "
             f"Details: {exc}"
         ) from exc
-    blocks: list[Block] = []
-    for item in _iter_docx_block_items(document):
-        if hasattr(item, "rows"):
-            table_block = _docx_table_block(item)
-            if table_block:
-                blocks.append(table_block)
-        else:
-            block = _docx_paragraph_block(item)
-            if block:
-                blocks.append(block)
-    warnings: list[str] = []
-    extra_warning = _docx_extra_parts_warning(data)
-    if extra_warning:
-        warnings.append(extra_warning)
-    # Headers and footers are reported, not silently ignored.
-    header_footer_text = False
+    style_names: dict[str, str] = {}
     try:
-        for section in document.sections:
-            for part in (section.header, section.footer):
-                if part is not None and any(p.text.strip() for p in part.paragraphs):
-                    header_footer_text = True
+        for style in document.styles:
+            style_id = getattr(style, "style_id", None)
+            if style_id:
+                style_names[str(style_id)] = str(style.name or style_id)
     except Exception:
-        pass
-    if header_footer_text:
-        warnings.append("Headers and footers were not included in the extracted content.")
+        style_names = {}
+    blocks: list[Block] = []
+    warnings: list[str] = []
+    try:
+        from lxml import etree
+
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = set(archive.namelist())
+
+            def part_sort_key(name: str) -> tuple[str, int]:
+                match = re.search(r"(\d+)(?=\.xml$)", name)
+                return (name, int(match.group(1)) if match else 0)
+
+            part_names: list[str] = []
+            if "word/document.xml" in names:
+                part_names.append("word/document.xml")
+            part_names.extend(sorted((name for name in names if re.fullmatch(r"word/header\d*\.xml", name)), key=part_sort_key))
+            part_names.extend(sorted((name for name in names if re.fullmatch(r"word/footer\d*\.xml", name)), key=part_sort_key))
+            part_names.extend(
+                name
+                for name in ("word/footnotes.xml", "word/endnotes.xml", "word/comments.xml")
+                if name in names
+            )
+            for part_name in part_names:
+                try:
+                    root = etree.fromstring(archive.read(part_name))
+                    blocks.extend(extract_part_blocks(root, part_name, style_names))
+                except Exception as exc:
+                    warnings.append(f"{part_name} could not be fully read: {exc}")
+    except zipfile.BadZipFile as exc:
+        raise ParserError(
+            "Could not read the DOCX file. It may be corrupt or not a real Word document. "
+            f"Details: {exc}"
+        ) from exc
     if not blocks:
         warnings.append("No readable text was found in the DOCX file.")
     title = None
@@ -309,6 +327,23 @@ def _q(prefix: str, name: str) -> str:
 
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _odt_element_path(element: Any) -> list[int]:
+    parts: list[int] = []
+    current = element
+    while current is not None:
+        parent = current.getparent()
+        if parent is None:
+            break
+        index = 0
+        for sibling in parent:
+            if sibling is current:
+                break
+            index += 1
+        parts.append(index)
+        current = parent
+    return list(reversed(parts))
 
 
 def _odt_text(element: ET.Element) -> str:
@@ -372,6 +407,7 @@ def _odt_paragraph_block(
     text = _odt_text(element)
     if not text.strip():
         return None
+    locator = {"odt_path": _odt_element_path(element)}
     if list_ctx is not None:
         return Block(
             id="",
@@ -380,16 +416,25 @@ def _odt_paragraph_block(
             ordered=bool(list_ctx.get("ordered")),
             level=int(list_ctx.get("level", 1)),
             translatable=True,
+            attrs=locator,
         )
     style = _odt_style_name(element).lower()
     attrs: dict[str, Any] = {}
     if style:
         attrs["style"] = style
+    attrs.update(locator)
     if "code" in style or "preformatted" in style or "source" in style:
         return Block(id="", type="code", text=text, translatable=False, attrs=attrs)
     heading_match = re.search(r"heading[ _-]?(\d+)", style)
     if "title" in style and "subtitle" not in style:
-        return Block(id="", type="heading", text=clean_inline(text), level=1, translatable=True)
+        return Block(
+            id="",
+            type="heading",
+            text=clean_inline(text),
+            level=1,
+            translatable=True,
+            attrs=attrs,
+        )
     if heading_match:
         return Block(
             id="",
@@ -397,6 +442,7 @@ def _odt_paragraph_block(
             text=clean_inline(text),
             level=max(1, min(9, int(heading_match.group(1)))),
             translatable=True,
+            attrs=attrs,
         )
     if "subtitle" in style:
         attrs["subtitle"] = True
@@ -470,7 +516,11 @@ def _odt_table_block(table: ET.Element) -> Block | None:
         type="table",
         rows=rows,
         translatable=True,
-        attrs={"header_rows": header_rows, "source": "odt_table"},
+        attrs={
+            "header_rows": header_rows,
+            "source": "odt_table",
+            "odt_path": _odt_element_path(table),
+        },
     )
 
 
@@ -490,7 +540,14 @@ def _walk_odt(
                 except ValueError:
                     level = 1
                 blocks.append(
-                    Block(id="", type="heading", text=clean_inline(text), level=level, translatable=True)
+                    Block(
+                        id="",
+                        type="heading",
+                        text=clean_inline(text),
+                        level=level,
+                        translatable=True,
+                        attrs={"odt_path": _odt_element_path(element)},
+                    )
                 )
         elif name == "p":
             block = _odt_paragraph_block(element, list_ctx=list_ctx)
@@ -617,24 +674,30 @@ def _pptx_paragraph_is_bulleted(paragraph: Any, shape: Any) -> tuple[bool, bool]
     return is_bulleted, is_ordered
 
 
-def _iter_pptx_shapes(shapes: Any) -> Iterator[Any]:
+def _iter_pptx_shapes(shapes: Any, prefix: tuple[int, ...] = ()) -> Iterator[tuple[Any, tuple[int, ...]]]:
     from pptx.enum.shapes import MSO_SHAPE_TYPE
 
-    for shape in shapes:
+    for index, shape in enumerate(shapes):
+        path = (*prefix, index)
         try:
             if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-                yield from _iter_pptx_shapes(shape.shapes)
+                yield from _iter_pptx_shapes(shape.shapes, path)
                 continue
         except Exception:
             pass
-        yield shape
+        yield shape, path
 
 
 def _pptx_slide_blocks(slide: Any, slide_no: int, counts: dict[str, int]) -> list[Block]:
     from pptx.enum.shapes import PP_PLACEHOLDER
 
     out: list[Block] = []
-    for shape in _iter_pptx_shapes(slide.shapes):
+    for shape, shape_path in _iter_pptx_shapes(slide.shapes):
+        shape_attrs: dict[str, Any] = {
+            "slide": slide_no,
+            "shape": shape.name,
+            "pptx_shape_path": list(shape_path),
+        }
         if getattr(shape, "has_table", False):
             table = shape.table
             rows: list[list[str]] = []
@@ -655,7 +718,11 @@ def _pptx_slide_blocks(slide: Any, slide_no: int, counts: dict[str, int]) -> lis
                         type="table",
                         rows=rows,
                         translatable=True,
-                        attrs={"slide": slide_no, "header_rows": header_rows, "source": "pptx_table"},
+                        attrs={
+                            **shape_attrs,
+                            "header_rows": header_rows,
+                            "source": "pptx_table",
+                        },
                     )
                 )
             continue
@@ -682,11 +749,15 @@ def _pptx_slide_blocks(slide: Any, slide_no: int, counts: dict[str, int]) -> lis
             pass
         if not is_title and "title" in (shape.name or "").lower() and "subtitle" not in (shape.name or "").lower():
             is_title = True
-        for paragraph in text_frame.paragraphs:
+        for paragraph_index, paragraph in enumerate(text_frame.paragraphs):
             raw_text = paragraph.text or ""
             text = clean_text(raw_text.replace("\x0b", "\n"))
             if not text.strip():
                 continue
+            paragraph_attrs = {
+                **shape_attrs,
+                "pptx_paragraph_index": paragraph_index,
+            }
             if is_title:
                 out.append(
                     Block(
@@ -695,12 +766,12 @@ def _pptx_slide_blocks(slide: Any, slide_no: int, counts: dict[str, int]) -> lis
                         text=clean_inline(text),
                         level=1,
                         translatable=True,
-                        attrs={"slide": slide_no, "shape": shape.name},
+                        attrs=paragraph_attrs,
                     )
                 )
                 continue
             bulleted, ordered = _pptx_paragraph_is_bulleted(paragraph, shape)
-            attrs: dict[str, Any] = {"slide": slide_no, "shape": shape.name}
+            attrs: dict[str, Any] = dict(paragraph_attrs)
             if bulleted:
                 out.append(
                     Block(
@@ -723,7 +794,7 @@ def _pptx_slide_blocks(slide: Any, slide_no: int, counts: dict[str, int]) -> lis
             notes_frame = slide.notes_slide.notes_text_frame
             notes = clean_text(notes_frame.text if notes_frame is not None else "")
             if notes.strip():
-                for line in notes.split("\n"):
+                for line_index, line in enumerate(notes.split("\n")):
                     line = clean_inline(line)
                     if line:
                         out.append(
@@ -732,7 +803,11 @@ def _pptx_slide_blocks(slide: Any, slide_no: int, counts: dict[str, int]) -> lis
                                 type="paragraph",
                                 text=line,
                                 translatable=True,
-                                attrs={"slide": slide_no, "speaker_notes": True},
+                                attrs={
+                                    "slide": slide_no,
+                                    "speaker_notes": True,
+                                    "pptx_notes_line": line_index,
+                                },
                             )
                         )
     except Exception:

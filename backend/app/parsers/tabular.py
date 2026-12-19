@@ -81,6 +81,14 @@ def parse_csv(data: bytes, filename: str | None) -> RawParse:
     if filename and "." in filename:
         suffix = "." + filename.rsplit(".", 1)[-1].lower()
     delimiter = _csv_delimiter(text, suffix)
+    line_terminator = "\r\n" if "\r\n" in text else "\n"
+    quote_char = '"'
+    sample = "\n".join(line for line in text.splitlines() if line.strip())[:4000]
+    if sample:
+        try:
+            quote_char = csv.Sniffer().sniff(sample, delimiters=delimiter).quotechar or '"'
+        except csv.Error:
+            quote_char = '"'
     rows: list[list[str]] = []
     truncated = False
     try:
@@ -112,6 +120,8 @@ def parse_csv(data: bytes, filename: str | None) -> RawParse:
             "header_rows": header_rows,
             "source": "csv",
             "filename": filename or "",
+            "lineterminator": line_terminator,
+            "quotechar": quote_char,
         },
     )
     return RawParse(blocks=[block], warnings=warnings, encoding=encoding)
@@ -170,6 +180,7 @@ def parse_xlsx(data: bytes, filename: str | None) -> RawParse:
             if formula_workbook is not None and sheet_index < len(formula_workbook.worksheets):
                 formula_sheet = formula_workbook.worksheets[sheet_index]
             rows: list[list[str]] = []
+            row_numbers: list[int] = []
             missing_cached = 0
             truncated = False
             row_count = 0
@@ -204,6 +215,7 @@ def parse_xlsx(data: bytes, filename: str | None) -> RawParse:
                         cells.pop()
                     if any(cell.strip() for cell in cells):
                         rows.append(cells)
+                        row_numbers.append(row_count)
             except Exception as exc:
                 warnings.append(f"Sheet '{sheet_title}' could not be fully read: {exc}")
             rows = _trim_empty_edges(rows)
@@ -230,6 +242,7 @@ def parse_xlsx(data: bytes, filename: str | None) -> RawParse:
                         "sheet_index": sheet_index,
                         "header_rows": _guess_header(rows),
                         "source": "xlsx",
+                        "row_numbers": row_numbers,
                     },
                 )
             )

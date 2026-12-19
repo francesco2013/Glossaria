@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 
+from lxml import etree
+
 from app.models import Block
 from app.parsers.base import ParserError, RawParse, register_parser
 from app.parsers.html_docs import html_to_raw
@@ -81,6 +83,12 @@ def parse_epub(data: bytes, filename: str | None) -> RawParse:
         except Exception as exc:
             warnings.append(f"Chapter {chapter_index} could not be parsed: {exc}")
             continue
+        try:
+            item_name = item.get_name()
+        except Exception:
+            item_name = ""
+        for block in raw.blocks:
+            block.attrs = {**(block.attrs or {}), "epub_item": item_name}
         blocks.extend(raw.blocks)
         for warning in raw.warnings:
             # Avoid drowning the user in per-chapter image notices.
@@ -90,6 +98,47 @@ def parse_epub(data: bytes, filename: str | None) -> RawParse:
                 continue
             else:
                 warnings.append(f"Chapter {chapter_index}: {warning}")
+    # NCX navigation labels are metadata rather than spine content, so they are
+    # appended explicitly and translated alongside the navigation document.
+    try:
+        ncx_items = list(book.get_items_of_type(ITEM_NAVIGATION))
+    except Exception:
+        ncx_items = []
+    for item in ncx_items:
+        try:
+            content = item.get_content()
+            if not content:
+                continue
+            root = etree.fromstring(content)
+        except Exception as exc:
+            warnings.append(f"The NCX navigation file could not be parsed: {exc}")
+            continue
+        try:
+            item_name = item.get_name()
+        except Exception:
+            item_name = ""
+        ncx_index = 0
+        for element in root.iter():
+            local = element.tag.rsplit("}", 1)[-1] if isinstance(element.tag, str) else ""
+            if local != "text":
+                continue
+            parent = element.getparent()
+            parent_local = parent.tag.rsplit("}", 1)[-1] if parent is not None and isinstance(parent.tag, str) else ""
+            if parent_local != "navLabel":
+                continue
+            text = (element.text or "").strip()
+            if not text:
+                continue
+            blocks.append(
+                Block(
+                    id="",
+                    type="paragraph",
+                    text=text,
+                    translatable=True,
+                    attrs={"epub_item": item_name, "epub_ncx_index": ncx_index},
+                )
+            )
+            ncx_index += 1
     if not blocks:
         warnings.append("No readable text was found in the EPUB file.")
     return RawParse(blocks=blocks, title=title, warnings=warnings)

@@ -50,49 +50,83 @@ def _clean_cell(value: Any) -> str:
     return "\n".join(part for part in parts if part).strip()
 
 
+def _union_boxes(
+    boxes: list[tuple[float, float, float, float]],
+) -> tuple[float, float, float, float] | None:
+    if not boxes:
+        return None
+    return (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
+
+
 def _list_blocks_from_lines(
-    lines: list[str], *, page: int
-) -> tuple[list[Block], list[str]]:
+    lines: list[str],
+    *,
+    page: int,
+    line_boxes: list[tuple[float, float, float, float]] | None = None,
+    base_attrs: dict[str, Any] | None = None,
+) -> tuple[list[Block], list[str], list[tuple[float, float, float, float]]]:
     """Split a text block into list items when lines start with bullets/numbers."""
-    items: list[tuple[bool, str]] = []
+    boxes = line_boxes or []
+    items: list[tuple[bool, str, list[int]]] = []
     current_ordered = False
     current_lines: list[str] = []
+    current_indices: list[int] = []
     remainder: list[str] = []
+    remainder_indices: list[int] = []
 
     def flush() -> None:
-        nonlocal current_lines
+        nonlocal current_lines, current_indices
         if current_lines:
             text = _join_lines(current_lines)
             if text:
-                items.append((current_ordered, text))
+                items.append((current_ordered, text, list(current_indices)))
             current_lines = []
+            current_indices = []
 
-    for line in lines:
+    for line_index, line in enumerate(lines):
         bullet = _BULLET_LINE_RE.match(line)
         ordered = _ORDERED_LINE_RE.match(line)
         if bullet or ordered:
             flush()
             current_ordered = bool(ordered)
             current_lines = [ordered.group(2) if ordered else bullet.group(1)]  # type: ignore[union-attr]
+            current_indices = [line_index]
         elif current_lines:
             # Continuation line of the current list item.
             current_lines.append(line)
+            current_indices.append(line_index)
         else:
             remainder.append(line)
+            remainder_indices.append(line_index)
     flush()
-    blocks = [
-        Block(
-            id="",
-            type="list_item",
-            text=text,
-            ordered=ordered,
-            level=1,
-            translatable=True,
-            attrs={"page": page},
+    blocks: list[Block] = []
+    for ordered, text, indices in items:
+        attrs = dict(base_attrs or {})
+        attrs["page"] = page
+        item_boxes = [boxes[index] for index in indices if index < len(boxes)]
+        bbox = _union_boxes(item_boxes)
+        if bbox:
+            attrs["bbox"] = bbox
+        if item_boxes:
+            attrs["line_boxes"] = item_boxes
+        blocks.append(
+            Block(
+                id="",
+                type="list_item",
+                text=text,
+                ordered=ordered,
+                level=1,
+                translatable=True,
+                attrs=attrs,
+            )
         )
-        for ordered, text in items
-    ]
-    return blocks, remainder
+    remainder_boxes = [boxes[index] for index in remainder_indices if index < len(boxes)]
+    return blocks, remainder, remainder_boxes
 
 
 def _extract_tables(page: Any) -> list[dict[str, Any]]:
@@ -108,16 +142,32 @@ def _extract_tables(page: Any) -> list[dict[str, Any]]:
         except Exception:
             continue
         rows: list[list[str]] = []
-        for raw_row in matrix:
+        cell_bboxes: list[list[tuple[float, float, float, float] | None]] = []
+        row_objects = list(getattr(table, "rows", []) or [])
+        for row_index, raw_row in enumerate(matrix):
             if raw_row is None:
                 continue
             row = [_clean_cell(cell) for cell in raw_row]
             if any(cell.strip() for cell in row):
                 rows.append(row)
+                bboxes: list[tuple[float, float, float, float] | None] = []
+                if row_index < len(row_objects):
+                    try:
+                        raw_boxes = list(getattr(row_objects[row_index], "cells", []) or [])
+                    except Exception:
+                        raw_boxes = []
+                    for raw_box in raw_boxes:
+                        try:
+                            bboxes.append(tuple(float(v) for v in raw_box))
+                        except Exception:
+                            bboxes.append(None)
+                cell_bboxes.append(bboxes)
         if not rows:
             continue
         width = max(len(row) for row in rows)
         rows = [row + [""] * (width - len(row)) for row in rows]
+        for bboxes in cell_bboxes:
+            bboxes.extend([None] * (width - len(bboxes)))
         header_rows = 0
         try:
             header = getattr(table, "header", None)
@@ -126,7 +176,14 @@ def _extract_tables(page: Any) -> list[dict[str, Any]]:
         except Exception:
             pass
         bbox = tuple(float(v) for v in table.bbox)
-        tables.append({"bbox": bbox, "rows": rows, "header_rows": header_rows})
+        tables.append(
+            {
+                "bbox": bbox,
+                "rows": rows,
+                "header_rows": header_rows,
+                "cell_bboxes": cell_bboxes,
+            }
+        )
     return tables
 
 
@@ -161,12 +218,22 @@ def _extract_text_items(page: Any, page_no: int) -> list[dict[str, Any]]:
         if block.get("type") != 0:
             continue
         lines: list[str] = []
+        line_boxes: list[tuple[float, float, float, float]] = []
         fonts: list[str] = []
         sizes: list[float] = []
+        colors: list[int] = []
         bold_chars = 0
+        italic_chars = 0
         total_chars = 0
+        rotations: list[int] = []
         for line in block.get("lines", []) or []:
             line_text_parts: list[str] = []
+            direction = line.get("dir") or (1, 0)
+            try:
+                dx, dy = float(direction[0]), float(direction[1])
+                rotations.append(0 if dx > 0 and abs(dy) < 1e-6 else 90)
+            except Exception:
+                pass
             for span in line.get("spans", []) or []:
                 span_text = span.get("text", "") or ""
                 line_text_parts.append(span_text)
@@ -177,10 +244,24 @@ def _extract_text_items(page: Any, page_no: int) -> list[dict[str, Any]]:
                     sizes.extend([float(span.get("size", body_size) or body_size)] * len(stripped))
                     if "bold" in font.lower() or int(span.get("flags", 0) or 0) & 16:
                         bold_chars += len(stripped)
+                    if "italic" in font.lower() or int(span.get("flags", 0) or 0) & 2:
+                        italic_chars += len(stripped)
+                    try:
+                        color = int(span.get("color", 0) or 0)
+                        if color:
+                            colors.extend([color] * len(stripped))
+                    except Exception:
+                        pass
                     total_chars += len(stripped)
             line_text = "".join(line_text_parts).strip()
             if line_text:
                 lines.append(line_text)
+                try:
+                    line_box = tuple(float(v) for v in line.get("bbox", (0, 0, 0, 0)))
+                    if line_box[2] > line_box[0] and line_box[3] > line_box[1]:
+                        line_boxes.append(line_box)
+                except Exception:
+                    pass
         if not lines:
             continue
         text = "\n".join(lines)
@@ -189,8 +270,12 @@ def _extract_text_items(page: Any, page_no: int) -> list[dict[str, Any]]:
             sum(1 for font in fonts if _MONO_RE.search(font)) / len(fonts) if fonts else 0.0
         )
         bold_ratio = (bold_chars / total_chars) if total_chars else 0.0
+        italic_ratio = (italic_chars / total_chars) if total_chars else 0.0
         non_space = len(re.sub(r"\s+", "", text))
         bbox = tuple(float(v) for v in block.get("bbox", (0, 0, 0, 0)))
+        color = 0
+        if colors:
+            color = max(set(colors), key=colors.count)
         items.append(
             {
                 "kind": "text",
@@ -198,15 +283,40 @@ def _extract_text_items(page: Any, page_no: int) -> list[dict[str, Any]]:
                 "y0": bbox[1],
                 "x0": bbox[0],
                 "lines": lines,
+                "line_boxes": line_boxes,
                 "text": text,
                 "size": avg_size,
                 "body_size": body_size,
                 "mono": mono_ratio >= 0.8,
                 "bold": bold_ratio >= 0.7,
+                "italic": italic_ratio >= 0.7,
+                "color": color,
+                "rotation": max(set(rotations), key=rotations.count) if rotations else 0,
                 "chars": non_space,
                 "page": page_no,
             }
         )
+    page_width = float("inf")
+    try:
+        page_width = float(page.rect.width)
+    except Exception:
+        pass
+    for item in items:
+        x0, _y0, x1, _y1 = item["bbox"]
+        width = max(1.0, x1 - x0)
+        center = (x0 + x1) / 2.0
+        if page_width != float("inf"):
+            if (
+                width < page_width * 0.8
+                and abs(center - page_width / 2.0) <= page_width * 0.04
+            ):
+                item["align"] = 1
+            elif x0 > page_width * 0.5:
+                item["align"] = 2
+            else:
+                item["align"] = 0
+        else:
+            item["align"] = 0
     # Determine heading font-size tiers so the document keeps a useful hierarchy.
     heading_sizes = sorted(
         {
@@ -277,6 +387,7 @@ def _page_blocks(page: Any, page_no: int) -> list[Block]:
             "x0": table["bbox"][0],
             "rows": table["rows"],
             "header_rows": table["header_rows"],
+            "cell_bboxes": table.get("cell_bboxes") or [],
         }
         for table in table_items
     ]
@@ -292,8 +403,10 @@ def _page_blocks(page: Any, page_no: int) -> list[Block]:
                     translatable=True,
                     attrs={
                         "page": page_no,
+                        "bbox": entry["bbox"],
                         "header_rows": entry["header_rows"],
                         "source": "pdf_table",
+                        "cell_bboxes": entry.get("cell_bboxes") or [],
                     },
                 )
             )
@@ -302,7 +415,19 @@ def _page_blocks(page: Any, page_no: int) -> list[Block]:
         text = _join_lines(lines)
         if not text:
             continue
-        attrs = {"page": page_no}
+        attrs: dict[str, Any] = {
+            "page": page_no,
+            "bbox": entry["bbox"],
+            "size": float(entry.get("size", 11.0) or 11.0),
+            "color": int(entry.get("color", 0) or 0),
+            "bold": bool(entry.get("bold")),
+            "italic": bool(entry.get("italic")),
+            "rotation": int(entry.get("rotation", 0) or 0),
+            "align": int(entry.get("align", 0) or 0),
+        }
+        line_boxes = list(entry.get("line_boxes") or [])
+        if line_boxes:
+            attrs["line_boxes"] = line_boxes
         if kind == "heading":
             out.append(
                 Block(
@@ -322,11 +447,28 @@ def _page_blocks(page: Any, page_no: int) -> list[Block]:
                 code_lines.pop()
             out.append(Block(id="", type="code", text="\n".join(code_lines), translatable=False, attrs=attrs))
         elif kind == "list":
-            list_blocks, remainder = _list_blocks_from_lines(lines, page=page_no)
+            list_blocks, remainder, remainder_boxes = _list_blocks_from_lines(
+                lines,
+                page=page_no,
+                line_boxes=line_boxes,
+                base_attrs=attrs,
+            )
             out.extend(list_blocks)
             remainder_text = _join_lines(remainder)
             if remainder_text:
-                out.append(Block(id="", type="paragraph", text=remainder_text, translatable=True, attrs=attrs))
+                remainder_attrs = dict(attrs)
+                remainder_bbox = _union_boxes(remainder_boxes)
+                if remainder_bbox:
+                    remainder_attrs["bbox"] = remainder_bbox
+                out.append(
+                    Block(
+                        id="",
+                        type="paragraph",
+                        text=remainder_text,
+                        translatable=True,
+                        attrs=remainder_attrs,
+                    )
+                )
         else:
             out.append(Block(id="", type="paragraph", text=text, translatable=True, attrs=attrs))
     return out
