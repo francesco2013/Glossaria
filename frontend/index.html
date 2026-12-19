@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#100f0e" />
+    <meta
+      name="description"
+      content="Glossaria — a local-first universal document parser and translator with structure-preserving exports."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Glossaria — Local document atelier</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('glossaria:theme');
+          var theme = stored === 'light' ? 'light' : 'dark';
+          document.documentElement.dataset.theme = theme;
+          if (theme === 'light') {
+            document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f7f3eb');
+          }
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

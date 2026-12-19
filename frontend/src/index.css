@@ -1,0 +1,295 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme='dark'] {
+  --canvas: 15 14 13;
+  --panel: 23 22 20;
+  --panel-2: 30 28 25;
+  --panel-3: 39 36 31;
+  --border: 53 48 42;
+  --border-soft: 41 38 32;
+  --ink: 236 231 221;
+  --muted: 167 158 145;
+  --faint: 124 116 104;
+  --accent: 210 174 112;
+  --accent-strong: 230 198 138;
+  --accent-ink: 27 22 14;
+  --danger: 226 131 115;
+  --success: 143 185 145;
+  --warning: 220 176 109;
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --canvas: 246 241 231;
+  --panel: 253 250 244;
+  --panel-2: 244 238 227;
+  --panel-3: 235 227 212;
+  --border: 220 210 192;
+  --border-soft: 233 225 211;
+  --ink: 39 34 28;
+  --muted: 111 101 88;
+  --faint: 153 141 123;
+  --accent: 154 119 54;
+  --accent-strong: 125 94 38;
+  --accent-ink: 255 253 247;
+  --danger: 181 72 58;
+  --success: 77 124 85;
+  --warning: 154 107 36;
+  color-scheme: light;
+}
+
+@layer base {
+  * {
+    border-color: rgb(var(--border) / 1);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+    margin: 0;
+    background-image:
+      radial-gradient(1100px 560px at 82% -10%, rgb(var(--accent) / 0.085), transparent 62%),
+      radial-gradient(860px 520px at -6% 108%, rgb(var(--accent) / 0.05), transparent 58%);
+    background-attachment: fixed;
+    overflow: hidden;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  ::selection {
+    background: rgb(var(--accent) / 0.3);
+    color: rgb(var(--ink));
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--accent) / 0.7);
+    outline-offset: 2px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--border)) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--border));
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgb(var(--faint) / 0.8);
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-[13px] font-medium leading-none transition-all duration-150 disabled:pointer-events-none disabled:opacity-40;
+  }
+  .btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+  .btn-sm {
+    @apply h-8 rounded-lg px-2.5 py-1.5 text-[12px];
+  }
+  .btn-xs {
+    @apply h-7 rounded-md px-2 py-1 text-[11.5px];
+  }
+  .btn-primary {
+    @apply bg-accent text-accentink shadow-[0_1px_0_0_rgb(255_255_255/0.18)_inset,0_12px_28px_-14px_rgb(var(--accent)/0.65)] hover:bg-accentstrong;
+  }
+  .btn-secondary {
+    @apply border border-border bg-panel2 text-ink hover:border-accent/45 hover:bg-panel3;
+  }
+  .btn-ghost {
+    @apply text-muted hover:bg-panel2 hover:text-ink;
+  }
+  .btn-danger {
+    @apply border border-danger/25 bg-danger/10 text-danger hover:bg-danger/15;
+  }
+  .icon-btn {
+    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-panel2 hover:text-ink disabled:pointer-events-none disabled:opacity-35;
+  }
+  .icon-btn-sm {
+    @apply inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors duration-150 hover:bg-panel2 hover:text-ink disabled:pointer-events-none disabled:opacity-35;
+  }
+  .input {
+    @apply w-full rounded-lg border border-border bg-panel2 px-3 py-2 text-[13px] text-ink outline-none transition-colors placeholder:text-faint focus:border-accent/60 focus:bg-panel focus:ring-2 focus:ring-accent/10 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .input-sm {
+    @apply w-full rounded-lg border border-border bg-panel2 px-2.5 py-1.5 text-[12.5px] text-ink outline-none transition-colors placeholder:text-faint focus:border-accent/60 focus:bg-panel focus:ring-2 focus:ring-accent/10 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .select-input {
+    @apply w-full appearance-none rounded-lg border border-border bg-panel2 py-2 pl-3 pr-8 text-[12.5px] font-medium text-ink outline-none transition-colors hover:border-accent/35 focus:border-accent/60 focus:bg-panel focus:ring-2 focus:ring-accent/10 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .card {
+    @apply rounded-xl border border-border/90 bg-panel;
+  }
+  .section-label {
+    @apply text-[10px] font-semibold uppercase tracking-[0.2em] text-faint;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-border bg-panel2/70 px-2 py-0.5 text-[10.5px] font-medium text-muted;
+  }
+  .menu-panel {
+    @apply absolute z-50 rounded-xl border border-border bg-panel p-1.5 shadow-lift;
+    animation: fade-in 0.16s ease both;
+  }
+  .menu-item {
+    @apply flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] text-ink transition-colors hover:bg-panel2 disabled:opacity-40;
+  }
+  .sidebar-tab {
+    @apply flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-muted transition-colors duration-150 hover:text-ink;
+  }
+  .sidebar-tab-active {
+    @apply bg-panel text-ink shadow-[0_1px_2px_rgb(0_0_0/0.18)];
+  }
+  .doc-edit {
+    @apply -mx-1 rounded-md px-1 outline-none transition-shadow duration-150;
+  }
+  .doc-edit[contenteditable='true'] {
+    @apply cursor-text hover:bg-accent/[0.045] focus:bg-accent/[0.055] focus:ring-1 focus:ring-accent/30;
+  }
+  .doc-cell-edit {
+    @apply block min-h-[1.25rem] min-w-[1.5rem] rounded-sm outline-none transition-shadow duration-150;
+  }
+  .doc-cell-edit[contenteditable='true'] {
+    @apply cursor-text hover:bg-accent/[0.06] focus:bg-accent/[0.08] focus:ring-1 focus:ring-accent/30;
+  }
+  .skeleton {
+    border-radius: 5px;
+    background: linear-gradient(
+      90deg,
+      rgb(var(--panel-2)) 25%,
+      rgb(var(--panel-3)) 37%,
+      rgb(var(--panel-2)) 63%
+    );
+    background-size: 400% 100%;
+    animation: shimmer 1.8s ease infinite;
+  }
+  .divider-soft {
+    @apply border-bordersoft;
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.25s ease both;
+}
+.animate-slide-up {
+  animation: slide-up 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.animate-slide-in-right {
+  animation: slide-in-right 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.animate-toast-in {
+  animation: toast-in 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Soft edge on long pane content. */
+.pane-scroll {
+  scroll-behavior: auto;
+  overscroll-behavior: contain;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Make document text use optical sizing where available. */
+.font-display {
+  font-optical-sizing: auto;
+}
+
+@keyframes slide-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-26px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-slide-in-left {
+  animation: slide-in-left 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

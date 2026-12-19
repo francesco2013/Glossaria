@@ -1,0 +1,375 @@
+"""SQLite persistence for saved translations, with search and edit updates."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.config import get_database_path
+from app.models import OutputBlock, ParsedDocument, TranslationSettings
+from app.parsers.base import document_text
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _excerpt(text: str | None, limit: int = 200) -> str:
+    value = re.sub(r"\s+", " ", text or "").strip()
+    if len(value) <= limit:
+        return value
+    return value[: limit - 1].rstrip() + "…"
+
+
+def translated_text_from_blocks(output_blocks: list[OutputBlock]) -> str:
+    parts: list[str] = []
+    for block in output_blocks:
+        if block.status not in ("done", "kept"):
+            continue
+        if block.type == "table" and block.rows:
+            parts.append("\n".join("\t".join(row) for row in block.rows))
+        elif block.text:
+            parts.append(block.text)
+    return "\n\n".join(parts)
+
+
+def output_summary(output_blocks: list[OutputBlock]) -> dict[str, int]:
+    counts = {"done": 0, "kept": 0, "pending": 0, "translating": 0, "error": 0, "cancelled": 0}
+    for block in output_blocks:
+        counts[block.status] = counts.get(block.status, 0) + 1
+    return counts
+
+
+class HistoryStore:
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(path) if path is not None else get_database_path()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._initialise()
+
+    # -- connection / schema -------------------------------------------
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(str(self.path), timeout=30.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 30000")
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def _initialise(self) -> None:
+        try:
+            os.chmod(self.path.parent, 0o700)
+        except OSError:
+            pass
+        with self._lock:
+            connection = self._connect()
+            try:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute("PRAGMA synchronous = NORMAL")
+                connection.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS translations (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        error TEXT,
+                        source_language TEXT,
+                        target_language TEXT,
+                        style TEXT,
+                        provider TEXT,
+                        model TEXT,
+                        source_format TEXT,
+                        default_export TEXT,
+                        word_count INTEGER NOT NULL DEFAULT 0,
+                        char_count INTEGER NOT NULL DEFAULT 0,
+                        page_count INTEGER,
+                        source_text TEXT NOT NULL DEFAULT '',
+                        translated_text TEXT NOT NULL DEFAULT '',
+                        document_json TEXT NOT NULL,
+                        settings_json TEXT NOT NULL,
+                        output_blocks_json TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_translations_updated
+                        ON translations(updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_translations_created
+                        ON translations(created_at DESC);
+                    """
+                )
+                connection.commit()
+            finally:
+                connection.close()
+        for candidate in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+            try:
+                if candidate.exists():
+                    os.chmod(candidate, 0o600)
+            except OSError:
+                pass
+
+    # -- helpers --------------------------------------------------------
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def _where(self, query: str | None) -> tuple[str, list[Any]]:
+        if not query or not query.strip():
+            return "", []
+        escaped = self._escape_like(query.strip())
+        clause = (
+            " WHERE (title LIKE ? ESCAPE '\\' OR source_text LIKE ? ESCAPE '\\' "
+            "OR translated_text LIKE ? ESCAPE '\\')"
+        )
+        pattern = f"%{escaped}%"
+        return clause, [pattern, pattern, pattern]
+
+    @staticmethod
+    def _row_to_item(row: sqlite3.Row, *, excerpt: bool = False) -> dict[str, Any]:
+        keys = row.keys()
+        item: dict[str, Any] = {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            "source_language": row["source_language"],
+            "target_language": row["target_language"],
+            "style": row["style"],
+            "provider": row["provider"],
+            "model": row["model"],
+            "source_format": row["source_format"],
+            "default_export": row["default_export"],
+            "word_count": row["word_count"] or 0,
+            "char_count": row["char_count"] or 0,
+            "page_count": row["page_count"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        if excerpt:
+            item["excerpt_source"] = _excerpt(row["excerpt_source"])
+            item["excerpt_translated"] = _excerpt(row["excerpt_translated"])
+        else:
+            item["excerpt_source"] = _excerpt(row["source_text"]) if "source_text" in keys else ""
+            item["excerpt_translated"] = (
+                _excerpt(row["translated_text"]) if "translated_text" in keys else ""
+            )
+        return item
+
+    # -- CRUD -----------------------------------------------------------
+    def create(
+        self,
+        *,
+        record_id: str,
+        document: ParsedDocument,
+        settings: TranslationSettings,
+        output_blocks: list[OutputBlock],
+        title: str | None,
+        provider_model: str | None = None,
+        status: str = "running",
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        source_text = document_text(document.blocks, include_code=True)
+        translated_text = translated_text_from_blocks(output_blocks)
+        resolved_title = (title or document.title or "Untitled translation").strip()[:250] or "Untitled translation"
+        source_language = (
+            settings.source_language
+            if settings.source_language != "auto"
+            else (document.detected_language or "auto")
+        )
+        with self._lock:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO translations (
+                        id, title, created_at, updated_at, status, error, source_language,
+                        target_language, style, provider, model, source_format, default_export,
+                        word_count, char_count, page_count, source_text, translated_text,
+                        document_json, settings_json, output_blocks_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record_id,
+                        resolved_title,
+                        now,
+                        now,
+                        status,
+                        error,
+                        source_language,
+                        settings.target_language,
+                        settings.style,
+                        settings.provider,
+                        provider_model or settings.model or "",
+                        document.format,
+                        document.default_export,
+                        document.metadata.word_count,
+                        document.metadata.char_count,
+                        document.metadata.page_count,
+                        source_text,
+                        translated_text,
+                        json.dumps(document.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
+                        json.dumps(settings.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
+                        json.dumps([b.model_dump(mode="json") for b in output_blocks], ensure_ascii=False, separators=(",", ":")),
+                    ),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+        return self.get(record_id) or {}
+
+    def list(self, query: str | None = None, *, limit: int = 30, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+        limit = max(1, min(100, int(limit)))
+        offset = max(0, int(offset))
+        where, params = self._where(query)
+        with self._lock:
+            connection = self._connect()
+            try:
+                total = connection.execute(
+                    f"SELECT COUNT(*) AS count FROM translations{where}", params
+                ).fetchone()["count"]
+                rows = connection.execute(
+                    "SELECT id, title, status, source_language, target_language, style, provider, "
+                    "model, source_format, default_export, word_count, char_count, page_count, "
+                    "created_at, updated_at, substr(source_text, 1, 400) AS excerpt_source, "
+                    "substr(translated_text, 1, 400) AS excerpt_translated "
+                    f"FROM translations{where} ORDER BY updated_at DESC, created_at DESC LIMIT ? OFFSET ?",
+                    [*params, limit, offset],
+                ).fetchall()
+            finally:
+                connection.close()
+        return [self._row_to_item(row, excerpt=True) for row in rows], int(total)
+
+    def get(self, record_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            connection = self._connect()
+            try:
+                row = connection.execute(
+                    "SELECT * FROM translations WHERE id = ?", (record_id,)
+                ).fetchone()
+            finally:
+                connection.close()
+        if row is None:
+            return None
+        item = self._row_to_item(row, excerpt=False)
+        item["error"] = row["error"]
+        item["settings"] = json.loads(row["settings_json"])
+        item["document"] = json.loads(row["document_json"])
+        item["output_blocks"] = json.loads(row["output_blocks_json"])
+        return item
+
+    def update(
+        self,
+        record_id: str,
+        *,
+        output_blocks: list[OutputBlock] | None = None,
+        status: str | None = None,
+        error: str | None = None,
+        title: str | None = None,
+        touch: bool = True,
+    ) -> bool:
+        with self._lock:
+            connection = self._connect()
+            try:
+                row = connection.execute(
+                    "SELECT id, translated_text FROM translations WHERE id = ?", (record_id,)
+                ).fetchone()
+                if row is None:
+                    return False
+                updates: list[str] = []
+                params: list[Any] = []
+                if output_blocks is not None:
+                    updates.append("output_blocks_json = ?")
+                    params.append(
+                        json.dumps(
+                            [b.model_dump(mode="json") for b in output_blocks],
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        )
+                    )
+                    updates.append("translated_text = ?")
+                    params.append(translated_text_from_blocks(output_blocks))
+                if status is not None:
+                    updates.append("status = ?")
+                    params.append(status)
+                    updates.append("error = ?")
+                    params.append(error)
+                elif error is not None:
+                    updates.append("error = ?")
+                    params.append(error)
+                if title is not None and title.strip():
+                    updates.append("title = ?")
+                    params.append(title.strip()[:250])
+                if touch:
+                    updates.append("updated_at = ?")
+                    params.append(utc_now())
+                if not updates:
+                    return True
+                params.append(record_id)
+                connection.execute(
+                    f"UPDATE translations SET {', '.join(updates)} WHERE id = ?", params
+                )
+                connection.commit()
+                return True
+            finally:
+                connection.close()
+
+    def delete(self, record_id: str) -> bool:
+        with self._lock:
+            connection = self._connect()
+            try:
+                cursor = connection.execute("DELETE FROM translations WHERE id = ?", (record_id,))
+                connection.commit()
+                return cursor.rowcount > 0
+            finally:
+                connection.close()
+
+    def mark_interrupted(self) -> int:
+        """On startup, mark records left 'running' by a crash as interrupted/cancelled."""
+        with self._lock:
+            connection = self._connect()
+            try:
+                rows = connection.execute(
+                    "SELECT id, output_blocks_json FROM translations WHERE status = 'running'"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        blocks = [OutputBlock.model_validate(item) for item in json.loads(row["output_blocks_json"])]
+                    except Exception:
+                        # Keep the stored data untouched if it cannot be parsed; only fix the status.
+                        connection.execute(
+                            "UPDATE translations SET status = 'cancelled', error = ?, updated_at = ? WHERE id = ?",
+                            (
+                                "The translation was interrupted by a server restart.",
+                                utc_now(),
+                                row["id"],
+                            ),
+                        )
+                        continue
+                    changed = False
+                    for block in blocks:
+                        if block.status in ("pending", "translating"):
+                            block.status = "cancelled"
+                            block.error = "Interrupted by a server restart."
+                            changed = True
+                    connection.execute(
+                        "UPDATE translations SET status = 'cancelled', error = ?, "
+                        "output_blocks_json = ?, updated_at = ? WHERE id = ?",
+                        (
+                            "The translation was interrupted by a server restart. Retry unfinished blocks to continue.",
+                            json.dumps(
+                                [b.model_dump(mode="json") for b in blocks],
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                            utc_now(),
+                            row["id"],
+                        ),
+                    )
+                connection.commit()
+                return len(rows)
+            finally:
+                connection.close()

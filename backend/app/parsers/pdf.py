@@ -1,0 +1,448 @@
+"""PDF parser: layout-aware text extraction plus OCR fallback for scanned pages."""
+
+from __future__ import annotations
+
+import io
+import re
+import statistics
+from typing import Any
+
+from app.models import Block
+from app.parsers.base import ParserError, RawParse, register_parser
+from app.parsers.ocr import OCRUnavailableError, ocr_image_paragraphs
+
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•●▪◦‣–—])\s+(.+)$")
+_ORDERED_LINE_RE = re.compile(r"^\s*(\d{1,3})[.)]\s+(.+)$")
+_MONO_RE = re.compile(
+    r"mono|courier|consolas|menlo|monaco|inconsolata|source code|code new roman",
+    re.IGNORECASE,
+)
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+
+
+def _is_cjk(char: str) -> bool:
+    return bool(char and _CJK_RE.match(char))
+
+
+def _join_lines(lines: list[str]) -> str:
+    result = ""
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        if not result:
+            result = line
+            continue
+        if result.endswith("-") and len(result) > 1 and result[-2].isalpha() and line[:1].islower():
+            result = result[:-1] + line
+        elif _is_cjk(result[-1]) or _is_cjk(line[0]):
+            result += line
+        else:
+            result += " " + line
+    return re.sub(r"[ \t]+", " ", result).strip()
+
+
+def _clean_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\r", "\n")
+    parts = [re.sub(r"[ \t]+", " ", part).strip() for part in text.split("\n")]
+    return "\n".join(part for part in parts if part).strip()
+
+
+def _list_blocks_from_lines(
+    lines: list[str], *, page: int
+) -> tuple[list[Block], list[str]]:
+    """Split a text block into list items when lines start with bullets/numbers."""
+    items: list[tuple[bool, str]] = []
+    current_ordered = False
+    current_lines: list[str] = []
+    remainder: list[str] = []
+
+    def flush() -> None:
+        nonlocal current_lines
+        if current_lines:
+            text = _join_lines(current_lines)
+            if text:
+                items.append((current_ordered, text))
+            current_lines = []
+
+    for line in lines:
+        bullet = _BULLET_LINE_RE.match(line)
+        ordered = _ORDERED_LINE_RE.match(line)
+        if bullet or ordered:
+            flush()
+            current_ordered = bool(ordered)
+            current_lines = [ordered.group(2) if ordered else bullet.group(1)]  # type: ignore[union-attr]
+        elif current_lines:
+            # Continuation line of the current list item.
+            current_lines.append(line)
+        else:
+            remainder.append(line)
+    flush()
+    blocks = [
+        Block(
+            id="",
+            type="list_item",
+            text=text,
+            ordered=ordered,
+            level=1,
+            translatable=True,
+            attrs={"page": page},
+        )
+        for ordered, text in items
+    ]
+    return blocks, remainder
+
+
+def _extract_tables(page: Any) -> list[dict[str, Any]]:
+    tables: list[dict[str, Any]] = []
+    try:
+        finder = page.find_tables()
+        found = getattr(finder, "tables", []) or []
+    except Exception:
+        return tables
+    for table in found:
+        try:
+            matrix = table.extract() or []
+        except Exception:
+            continue
+        rows: list[list[str]] = []
+        for raw_row in matrix:
+            if raw_row is None:
+                continue
+            row = [_clean_cell(cell) for cell in raw_row]
+            if any(cell.strip() for cell in row):
+                rows.append(row)
+        if not rows:
+            continue
+        width = max(len(row) for row in rows)
+        rows = [row + [""] * (width - len(row)) for row in rows]
+        header_rows = 0
+        try:
+            header = getattr(table, "header", None)
+            if header is not None and getattr(header, "external", False):
+                header_rows = 1
+        except Exception:
+            pass
+        bbox = tuple(float(v) for v in table.bbox)
+        tables.append({"bbox": bbox, "rows": rows, "header_rows": header_rows})
+    return tables
+
+
+def _extract_text_items(page: Any, page_no: int) -> list[dict[str, Any]]:
+    try:
+        data = page.get_text("dict", sort=True)
+    except Exception:
+        return []
+    raw_blocks = data.get("blocks", []) or []
+    weighted_sizes: list[tuple[float, int]] = []
+    for block in raw_blocks:
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []) or []:
+            for span in line.get("spans", []) or []:
+                text = span.get("text", "")
+                stripped = text.strip()
+                if stripped:
+                    weighted_sizes.append((float(span.get("size", 10.0) or 10.0), len(stripped)))
+    body_size = 11.0
+    if weighted_sizes:
+        weighted_sizes.sort(key=lambda item: item[0])
+        total = sum(weight for _, weight in weighted_sizes)
+        running = 0
+        for size, weight in weighted_sizes:
+            running += weight
+            if running >= total / 2:
+                body_size = size
+                break
+    items: list[dict[str, Any]] = []
+    for block in raw_blocks:
+        if block.get("type") != 0:
+            continue
+        lines: list[str] = []
+        fonts: list[str] = []
+        sizes: list[float] = []
+        bold_chars = 0
+        total_chars = 0
+        for line in block.get("lines", []) or []:
+            line_text_parts: list[str] = []
+            for span in line.get("spans", []) or []:
+                span_text = span.get("text", "") or ""
+                line_text_parts.append(span_text)
+                stripped = span_text.strip()
+                if stripped:
+                    font = str(span.get("font", "") or "")
+                    fonts.extend([font] * len(stripped))
+                    sizes.extend([float(span.get("size", body_size) or body_size)] * len(stripped))
+                    if "bold" in font.lower() or int(span.get("flags", 0) or 0) & 16:
+                        bold_chars += len(stripped)
+                    total_chars += len(stripped)
+            line_text = "".join(line_text_parts).strip()
+            if line_text:
+                lines.append(line_text)
+        if not lines:
+            continue
+        text = "\n".join(lines)
+        avg_size = statistics.median(sizes) if sizes else body_size
+        mono_ratio = (
+            sum(1 for font in fonts if _MONO_RE.search(font)) / len(fonts) if fonts else 0.0
+        )
+        bold_ratio = (bold_chars / total_chars) if total_chars else 0.0
+        non_space = len(re.sub(r"\s+", "", text))
+        bbox = tuple(float(v) for v in block.get("bbox", (0, 0, 0, 0)))
+        items.append(
+            {
+                "kind": "text",
+                "bbox": bbox,
+                "y0": bbox[1],
+                "x0": bbox[0],
+                "lines": lines,
+                "text": text,
+                "size": avg_size,
+                "body_size": body_size,
+                "mono": mono_ratio >= 0.8,
+                "bold": bold_ratio >= 0.7,
+                "chars": non_space,
+                "page": page_no,
+            }
+        )
+    # Determine heading font-size tiers so the document keeps a useful hierarchy.
+    heading_sizes = sorted(
+        {
+            round(item["size"], 1)
+            for item in items
+            if not item["mono"]
+            and item["chars"] <= 220
+            and (
+                item["size"] >= item["body_size"] * 1.12
+                or (item["bold"] and item["chars"] <= 120 and len(item["lines"]) <= 2)
+            )
+        },
+        reverse=True,
+    )
+    level_for_size = {size: min(4, index + 1) for index, size in enumerate(heading_sizes)}
+    for item in items:
+        if item["mono"]:
+            item["kind"] = "code"
+        elif item["chars"] <= 220 and not item["bold"] and _looks_like_heading_only_by_size(item):
+            item["kind"] = "heading"
+            item["level"] = level_for_size.get(round(item["size"], 1), 3)
+        elif (
+            item["chars"] <= 120
+            and len(item["lines"]) <= 2
+            and item["bold"]
+            and (item["size"] >= item["body_size"] * 1.05 or item["chars"] <= 90)
+            and not item["text"].rstrip().endswith((".", "!", "?", ";", ","))
+        ):
+            item["kind"] = "heading"
+            item["level"] = level_for_size.get(round(item["size"], 1), 3)
+        elif _BULLET_LINE_RE.match(item["lines"][0]) or _ORDERED_LINE_RE.match(item["lines"][0]):
+            item["kind"] = "list"
+        else:
+            item["kind"] = "paragraph"
+    return items
+
+
+def _looks_like_heading_only_by_size(item: dict[str, Any]) -> bool:
+    return item["size"] >= item["body_size"] * 1.12 and item["chars"] <= 220
+
+
+def _overlap_ratio(inner: tuple[float, float, float, float], outer: tuple[float, float, float, float]) -> float:
+    x0 = max(inner[0], outer[0])
+    y0 = max(inner[1], outer[1])
+    x1 = min(inner[2], outer[2])
+    y1 = min(inner[3], outer[3])
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    area = max(1.0, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+    return ((x1 - x0) * (y1 - y0)) / area
+
+
+def _page_blocks(page: Any, page_no: int) -> list[Block]:
+    items = _extract_text_items(page, page_no)
+    table_items = _extract_tables(page)
+    out: list[Block] = []
+    # Drop text blocks that mostly sit inside a detected table.
+    kept_items: list[dict[str, Any]] = []
+    for item in items:
+        if any(_overlap_ratio(item["bbox"], table["bbox"]) > 0.35 for table in table_items):
+            continue
+        kept_items.append(item)
+    combined: list[dict[str, Any]] = kept_items + [
+        {
+            "kind": "table",
+            "bbox": table["bbox"],
+            "y0": table["bbox"][1],
+            "x0": table["bbox"][0],
+            "rows": table["rows"],
+            "header_rows": table["header_rows"],
+        }
+        for table in table_items
+    ]
+    combined.sort(key=lambda entry: (round(entry["y0"], 1), round(entry["x0"], 1)))
+    for entry in combined:
+        kind = entry["kind"]
+        if kind == "table":
+            out.append(
+                Block(
+                    id="",
+                    type="table",
+                    rows=entry["rows"],
+                    translatable=True,
+                    attrs={
+                        "page": page_no,
+                        "header_rows": entry["header_rows"],
+                        "source": "pdf_table",
+                    },
+                )
+            )
+            continue
+        lines = entry["lines"]
+        text = _join_lines(lines)
+        if not text:
+            continue
+        attrs = {"page": page_no}
+        if kind == "heading":
+            out.append(
+                Block(
+                    id="",
+                    type="heading",
+                    text=re.sub(r"\s+", " ", text).strip(),
+                    level=int(entry.get("level", 2)),
+                    translatable=True,
+                    attrs=attrs,
+                )
+            )
+        elif kind == "code":
+            code_lines = [line.rstrip() for line in lines]
+            while code_lines and not code_lines[0].strip():
+                code_lines.pop(0)
+            while code_lines and not code_lines[-1].strip():
+                code_lines.pop()
+            out.append(Block(id="", type="code", text="\n".join(code_lines), translatable=False, attrs=attrs))
+        elif kind == "list":
+            list_blocks, remainder = _list_blocks_from_lines(lines, page=page_no)
+            out.extend(list_blocks)
+            remainder_text = _join_lines(remainder)
+            if remainder_text:
+                out.append(Block(id="", type="paragraph", text=remainder_text, translatable=True, attrs=attrs))
+        else:
+            out.append(Block(id="", type="paragraph", text=text, translatable=True, attrs=attrs))
+    return out
+
+
+def _ocr_page(page: Any, page_no: int, warnings: list[str]) -> list[Block]:
+    try:
+        images = page.get_images(full=True)
+    except Exception:
+        images = []
+    if not images:
+        warnings.append(f"Page {page_no} has no extractable text.")
+        return []
+    try:
+        from PIL import Image
+
+        pixmap = page.get_pixmap(dpi=200, alpha=False)
+        image = Image.open(io.BytesIO(pixmap.tobytes("png")))
+        image.load()
+        paragraphs = ocr_image_paragraphs(image)
+    except OCRUnavailableError as exc:
+        warnings.append(
+            f"Page {page_no} appears to be scanned, but OCR is unavailable: {exc}"
+        )
+        return []
+    except Exception as exc:
+        warnings.append(f"OCR could not be completed for page {page_no}: {exc}")
+        return []
+    paragraphs = [p for p in paragraphs if p and p.strip()]
+    if not paragraphs:
+        warnings.append(f"No text could be recognized on scanned page {page_no}.")
+        return []
+    warnings.append(
+        f"Page {page_no} was scanned; its text was extracted with OCR and may contain recognition errors."
+    )
+    return [
+        Block(
+            id="",
+            type="paragraph",
+            text=re.sub(r"[ \t]+", " ", paragraph).strip(),
+            translatable=True,
+            attrs={"page": page_no, "ocr": True},
+        )
+        for paragraph in paragraphs
+    ]
+
+
+@register_parser("pdf")
+def parse_pdf(data: bytes, filename: str | None) -> RawParse:
+    try:
+        import fitz  # PyMuPDF
+    except Exception as exc:  # pragma: no cover
+        raise ParserError("PDF parsing requires the PyMuPDF package.") from exc
+    try:
+        document = fitz.open(stream=data, filetype="pdf")
+    except Exception as exc:
+        raise ParserError(
+            "Could not open the PDF. It may be corrupt or not a valid PDF file. " f"Details: {exc}"
+        ) from exc
+    try:
+        if getattr(document, "needs_pass", False):
+            raise ParserError("This PDF is password-protected. Remove the password and try again.")
+        page_count = int(document.page_count)
+        if page_count == 0:
+            raise ParserError("The PDF has no pages.")
+        blocks: list[Block] = []
+        warnings: list[str] = []
+        ocr_pages: list[int] = []
+        for index in range(page_count):
+            page_no = index + 1
+            try:
+                page = document.load_page(index)
+                raw_text = page.get_text("text") or ""
+            except Exception as exc:
+                warnings.append(f"Page {page_no} could not be read: {exc}")
+                continue
+            compact = re.sub(r"\s+", "", raw_text)
+            if len(compact) < 15:
+                # Page has little or no extractable text. If it contains images,
+                # treat it as a scanned page and try OCR; otherwise keep any short text.
+                try:
+                    has_images = bool(page.get_images(full=True))
+                except Exception:
+                    has_images = False
+                if has_images:
+                    ocr_blocks = _ocr_page(page, page_no, warnings)
+                    if ocr_blocks:
+                        blocks.extend(ocr_blocks)
+                        ocr_pages.append(page_no)
+                        continue
+                elif not raw_text.strip():
+                    warnings.append(f"Page {page_no} has no extractable text.")
+                if raw_text.strip():
+                    try:
+                        blocks.extend(_page_blocks(page, page_no))
+                    except Exception as exc:
+                        warnings.append(f"Page {page_no} could not be read: {exc}")
+                continue
+            try:
+                blocks.extend(_page_blocks(page, page_no))
+            except Exception as exc:
+                warnings.append(f"Page {page_no} could not be fully parsed: {exc}")
+        if not blocks:
+            details = " ".join(warning for warning in warnings[:4] if warning)
+            message = "No readable text could be extracted from this PDF."
+            if details:
+                message += " " + details
+            raise ParserError(message)
+        return RawParse(
+            blocks=blocks,
+            warnings=warnings,
+            page_count=page_count,
+            source_data={"page_count": page_count, "ocr_pages": ocr_pages},
+        )
+    finally:
+        try:
+            document.close()
+        except Exception:
+            pass

@@ -1,0 +1,493 @@
+"""Glossaria FastAPI application: parsing, providers, streaming translation, export, history."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__
+from app.config import CORS_ORIGINS, MAX_TEXT_CHARS, MAX_UPLOAD_BYTES, get_config_path, get_database_path, get_frontend_dist
+from app.exporters import ExporterError, available_exporters, export_document
+from app.formats import DEFAULT_EXPORT, EXPORT_FORMATS, INPUT_FORMATS
+from app.languages import LANGUAGES, STYLES
+from app.models import (
+    CreateJobRequest,
+    ExportRequest,
+    HistoryUpdate,
+    ProviderTestRequest,
+    ProviderUpdate,
+    RetryRequest,
+)
+from app.parsers import ParserError, UnsupportedFormatError, parse_bytes, parse_pasted_text, registered_formats
+from app.services.history import HistoryStore
+from app.services.jobs import JobConflictError, JobError, JobManager, JobNotFoundError
+from app.translators.providers import (
+    PRESETS,
+    ProviderConfigError,
+    ProviderError,
+    ProviderStore,
+    fetch_models,
+    test_connection,
+)
+
+logger = logging.getLogger("glossaria")
+
+_PASTE_HINTS = {"auto", "txt", "text", "plain", "md", "markdown"}
+
+
+def _sanitize_upload_name(filename: str | None) -> str:
+    raw = (filename or "").replace("\\", "/").replace("\x00", "")
+    name = PurePosixPath(raw).name.strip()
+    return name[:255]
+
+
+def _slugify(value: str) -> str:
+    cleaned = re.sub(r"[^\w\s.-]+", "", value, flags=re.UNICODE)
+    cleaned = re.sub(r"[\s_]+", "-", cleaned).strip("-.")
+    return cleaned[:70] or "translation"
+
+
+def _safe_download_name(title: str, target_language: str | None, extension: str) -> tuple[str, str]:
+    lang = re.sub(r"[^A-Za-z0-9-]", "", target_language or "") or "translated"
+    name = f"{_slugify(title)}-{lang}.{extension}"
+    fallback = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.") or f"glossaria-translation.{extension}"
+    return fallback, name
+
+
+def create_app(
+    history_store: HistoryStore | None = None,
+    provider_store: ProviderStore | None = None,
+) -> FastAPI:
+    history = history_store or HistoryStore(get_database_path())
+    providers = provider_store or ProviderStore(get_config_path())
+    manager = JobManager(history, providers)
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        try:
+            interrupted = history.mark_interrupted()
+            if interrupted:
+                logger.info("Marked %s interrupted translation(s) from a previous run as cancelled.", interrupted)
+        except Exception:
+            logger.exception("Could not mark interrupted translations")
+        yield
+
+    application = FastAPI(
+        title="Glossaria",
+        description="Local-first universal document parser and translator.",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    application.state.history = history
+    application.state.providers = providers
+    application.state.manager = manager
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    @application.exception_handler(RequestValidationError)
+    async def _validation_handler(_request: Request, exc: RequestValidationError):
+        # Never echo raw input values (provider API keys may be in the body).
+        errors = []
+        for error in exc.errors():
+            errors.append(
+                {
+                    "loc": ".".join(str(part) for part in error.get("loc", [])),
+                    "msg": error.get("msg", "Invalid value"),
+                    "type": error.get("type", "value_error"),
+                }
+            )
+        message = "Invalid request"
+        if errors:
+            message = f"Invalid request: {errors[0]['loc']}: {errors[0]['msg']}"
+        return JSONResponse(status_code=422, content={"detail": errors, "message": message})
+
+    # ------------------------------------------------------------------
+    # Meta / static catalogs
+    # ------------------------------------------------------------------
+    @application.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {"status": "ok", "version": __version__}
+
+    @application.get("/api/languages")
+    async def languages() -> dict[str, Any]:
+        return {
+            "languages": [{"code": lang.code, "name": lang.name, "native": lang.native} for lang in LANGUAGES],
+            "styles": STYLES,
+        }
+
+    @application.get("/api/formats")
+    async def formats() -> dict[str, Any]:
+        return {
+            "input": INPUT_FORMATS,
+            "exports": EXPORT_FORMATS,
+            "defaults": DEFAULT_EXPORT,
+            "registered_parsers": registered_formats(),
+            "registered_exporters": available_exporters(),
+        }
+
+    # ------------------------------------------------------------------
+    # Parsing
+    # ------------------------------------------------------------------
+    async def _read_upload(upload: UploadFile) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"The file is too large. The maximum upload size is {limit_mb} MB.",
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    @application.post("/api/parse")
+    async def parse_endpoint(
+        file: UploadFile | None = File(default=None),
+        text: str | None = Form(default=None),
+        format_hint: str = Form(default="auto"),
+    ) -> dict[str, Any]:
+        try:
+            if file is not None:
+                filename = _sanitize_upload_name(file.filename)
+                data = await _read_upload(file)
+                await file.close()
+                if not data:
+                    raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+                try:
+                    document = await asyncio.to_thread(parse_bytes, data, filename or "upload")
+                except UnsupportedFormatError as exc:
+                    raise HTTPException(status_code=415, detail=str(exc)) from exc
+                except ParserError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                return document.model_dump(mode="json")
+            if text is not None:
+                if not text.strip():
+                    raise HTTPException(status_code=400, detail="Paste some text before parsing.")
+                if len(text) > MAX_TEXT_CHARS:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Pasted text is too long (maximum {MAX_TEXT_CHARS:,} characters).",
+                    )
+                hint = (format_hint or "auto").strip().lower()
+                if hint not in _PASTE_HINTS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="format_hint must be one of: auto, text, markdown.",
+                    )
+                normalized_hint = {"plain": "txt", "text": "txt", "markdown": "md"}.get(hint, hint)
+                try:
+                    document = await asyncio.to_thread(parse_pasted_text, text, normalized_hint)
+                except ParserError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                return document.model_dump(mode="json")
+            raise HTTPException(status_code=400, detail="Provide a file to upload or text to paste.")
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Unexpected failure while parsing a document")
+            raise HTTPException(
+                status_code=500,
+                detail=f"The document could not be parsed because of an unexpected error ({type(exc).__name__}).",
+            ) from exc
+
+    # ------------------------------------------------------------------
+    # Providers / API keys
+    # ------------------------------------------------------------------
+    @application.get("/api/providers")
+    async def get_providers() -> dict[str, Any]:
+        return providers.public_state()
+
+    @application.put("/api/providers/{provider_id}")
+    async def update_provider(provider_id: str, payload: ProviderUpdate) -> dict[str, Any]:
+        try:
+            providers.update(
+                provider_id,
+                base_url=payload.base_url,
+                model=payload.model,
+                api_key=payload.api_key,
+                clear_api_key=payload.clear_api_key,
+            )
+        except ProviderConfigError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return providers.public_state()
+
+    @application.post("/api/providers/{provider_id}/activate")
+    async def activate_provider(provider_id: str) -> dict[str, Any]:
+        try:
+            providers.activate(provider_id)
+        except ProviderConfigError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return providers.public_state()
+
+    @application.post("/api/providers/{provider_id}/test")
+    async def test_provider(provider_id: str, payload: ProviderTestRequest) -> dict[str, Any]:
+        if provider_id not in PRESETS:
+            raise HTTPException(status_code=404, detail=f"Unknown provider '{provider_id}'.")
+        try:
+            effective = providers.build_effective(
+                provider_id,
+                base_url=payload.base_url,
+                model=payload.model,
+                api_key=payload.api_key,
+            )
+        except ProviderConfigError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        result = await test_connection(effective)
+        result.pop("models", None)
+        return result
+
+    @application.post("/api/providers/{provider_id}/models")
+    async def provider_models(provider_id: str, payload: ProviderTestRequest) -> dict[str, Any]:
+        if provider_id not in PRESETS:
+            raise HTTPException(status_code=404, detail=f"Unknown provider '{provider_id}'.")
+        try:
+            effective = providers.build_effective(
+                provider_id,
+                base_url=payload.base_url,
+                model=payload.model,
+                api_key=payload.api_key,
+            )
+        except ProviderConfigError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        preset = effective.preset
+        fallback = list(preset.models)
+        if preset.api_key_required and not effective.api_key:
+            return {
+                "models": fallback,
+                "source": "fallback",
+                "warning": f"Add an API key for {preset.name} to load live models. Showing suggested models.",
+            }
+        try:
+            models = await fetch_models(effective, timeout=20.0)
+        except ProviderError as exc:
+            return {"models": fallback, "source": "fallback", "warning": exc.message}
+        return {"models": models, "source": "live", "warning": None}
+
+    # ------------------------------------------------------------------
+    # Translation jobs
+    # ------------------------------------------------------------------
+    @application.post("/api/jobs")
+    async def create_job(payload: CreateJobRequest) -> dict[str, Any]:
+        try:
+            job = manager.create_job(payload)
+        except JobError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return job.summary()
+
+    @application.get("/api/jobs/{job_id}")
+    async def get_job(job_id: str) -> dict[str, Any]:
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Translation job not found.")
+        return job.summary()
+
+    @application.post("/api/jobs/{job_id}/cancel")
+    async def cancel_job(job_id: str) -> dict[str, Any]:
+        try:
+            await manager.cancel(job_id)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        job = await manager.wait(job_id, timeout=4.0)
+        return job.summary() if job is not None else {"job_id": job_id, "status": "cancelled"}
+
+    @application.post("/api/jobs/{job_id}/retry")
+    async def retry_job(job_id: str, payload: RetryRequest) -> dict[str, Any]:
+        try:
+            job = manager.retry(job_id, payload)
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except JobConflictError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        except JobError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        return job.summary()
+
+    @application.get("/api/jobs/{job_id}/events")
+    async def job_events(job_id: str, request: Request, after: int = Query(default=0, ge=0)):
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Translation job not found.")
+        bus = job.bus
+        if bus is None:
+            raise HTTPException(
+                status_code=409,
+                detail="This translation is not currently streaming. Reload it from history or retry unfinished blocks.",
+            )
+
+        async def event_generator():
+            try:
+                async for chunk in bus.stream(after=after):
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("SSE stream failed for job %s", job_id)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # History
+    # ------------------------------------------------------------------
+    @application.get("/api/history")
+    async def list_history(
+        q: str | None = Query(default=None, max_length=300),
+        limit: int = Query(default=30, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        items, total = history.list(q, limit=limit, offset=offset)
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    @application.get("/api/history/{record_id}")
+    async def get_history(record_id: str) -> dict[str, Any]:
+        record = history.get(record_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Translation not found.")
+        return record
+
+    @application.patch("/api/history/{record_id}")
+    async def update_history(record_id: str, payload: HistoryUpdate) -> dict[str, Any]:
+        if manager.is_running(record_id):
+            raise HTTPException(
+                status_code=409,
+                detail="The translation is still running. Wait for it to finish before editing blocks.",
+            )
+        job = manager.get(record_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Translation not found.")
+        if payload.title is not None:
+            cleaned_title = payload.title.strip()
+            if not cleaned_title:
+                raise HTTPException(status_code=400, detail="Title cannot be empty.")
+            if len(cleaned_title) > 250:
+                raise HTTPException(status_code=400, detail="Title is too long (maximum 250 characters).")
+        if payload.output_blocks is not None:
+            if len(payload.output_blocks) != len(job.document.blocks):
+                raise HTTPException(
+                    status_code=400,
+                    detail="The edited block list does not match this translation's structure.",
+                )
+            for source, incoming in zip(job.document.blocks, payload.output_blocks):
+                if source.id != incoming.id or source.type != incoming.type:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="The edited block list does not match this translation's structure.",
+                    )
+        # Apply only editable content (text/rows of completed blocks) in memory, then persist.
+        manager.apply_client_edit(record_id, payload.output_blocks, payload.title)
+        updated = history.update(
+            record_id,
+            output_blocks=job.output_blocks if payload.output_blocks is not None else None,
+            title=payload.title,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Translation not found.")
+        record = history.get(record_id)
+        assert record is not None
+        return {
+            "ok": True,
+            "id": record_id,
+            "title": record["title"],
+            "status": record["status"],
+            "updated_at": record["updated_at"],
+        }
+
+    @application.delete("/api/history/{record_id}")
+    async def delete_history(record_id: str) -> dict[str, Any]:
+        record = history.get(record_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Translation not found.")
+        manager.forget(record_id)
+        history.delete(record_id)
+        return {"ok": True, "id": record_id}
+
+    # ------------------------------------------------------------------
+    # Export
+    # ------------------------------------------------------------------
+    @application.post("/api/export")
+    async def export_endpoint(payload: ExportRequest) -> Response:
+        try:
+            data, extension, media_type = await asyncio.to_thread(
+                export_document,
+                payload.format,
+                payload.document,
+                payload.output_blocks,
+                title=payload.title,
+                target_language=payload.target_language,
+            )
+        except ExporterError as exc:
+            status = 409 if exc.code == "incomplete" else 422
+            raise HTTPException(status_code=status, detail=exc.message) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Unexpected export failure")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Export failed because of an unexpected error ({type(exc).__name__}).",
+            ) from exc
+        title = (payload.title or payload.document.title or "Translated document").strip()
+        fallback, pretty_name = _safe_download_name(title, payload.target_language, extension)
+        headers = {
+            "Content-Disposition": (
+                f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(pretty_name, safe="")}'
+            ),
+            "Content-Length": str(len(data)),
+            "X-Glossaria-Filename": quote(pretty_name, safe=""),
+        }
+        return Response(content=data, media_type=media_type, headers=headers)
+
+    # ------------------------------------------------------------------
+    # Frontend (production build) — mounted last so API routes win.
+    # ------------------------------------------------------------------
+    dist = get_frontend_dist()
+    index_file = dist / "index.html"
+    if dist.is_dir() and index_file.is_file():
+        application.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
+    else:
+        @application.get("/", include_in_schema=False)
+        async def _frontend_missing() -> JSONResponse:
+            return JSONResponse(
+                {
+                    "name": "Glossaria",
+                    "version": __version__,
+                    "message": "The API is running, but the frontend has not been built yet. Run ./start.sh from the project root (or `npm run build` in frontend/).",
+                    "docs": "/docs",
+                }
+            )
+
+    return application
+
+
+app = create_app()
