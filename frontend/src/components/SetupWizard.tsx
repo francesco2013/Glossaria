@@ -15,6 +15,7 @@ import {
   Languages,
   Lock,
   PlugZap,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -54,6 +55,8 @@ function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return 'Something went wrong. Please try again.';
 }
+
+const STRATA_COLD_START_HINT = 'Starting local model, this can take up to a minute...';
 
 interface SetupWizardProps {
   providers: ProvidersState;
@@ -134,6 +137,10 @@ export function SetupWizard({
   const [replaceKey, setReplaceKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestProviderResponse | null>(null);
+  const [models, setModels] = useState<string[]>([]);
+  const [modelsSource, setModelsSource] = useState<'suggested' | 'live' | 'fallback'>('suggested');
+  const [modelsWarning, setModelsWarning] = useState<string | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [finishing, setFinishing] = useState<SetupAction | null>(null);
 
@@ -146,11 +153,11 @@ export function SetupWizard({
   const modelSuggestions = useMemo(() => {
     if (!selectedProvider) return [];
     const suggestions = new Set<string>();
-    [...selectedProvider.default_models, selectedProvider.model, modelDraft.trim()].forEach((model) => {
+    [...selectedProvider.default_models, selectedProvider.model, ...models, modelDraft.trim()].forEach((model) => {
       if (model) suggestions.add(model);
     });
     return Array.from(suggestions);
-  }, [selectedProvider, modelDraft]);
+  }, [selectedProvider, models, modelDraft]);
 
   // When entering the connection step (or switching provider), show that
   // provider's saved settings. A draft API key is never kept across steps.
@@ -162,6 +169,9 @@ export function SetupWizard({
     setShowKey(false);
     setReplaceKey(false);
     setTestResult(null);
+    setModels([]);
+    setModelsSource('suggested');
+    setModelsWarning(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, selectedId]);
 
@@ -180,6 +190,9 @@ export function SetupWizard({
       setShowKey(false);
       setReplaceKey(false);
       setTestResult(null);
+      setModels([]);
+      setModelsSource('suggested');
+      setModelsWarning(null);
     }
   }
 
@@ -208,6 +221,35 @@ export function SetupWizard({
       setTestResult({ ok: false, message: errorText(error) });
     } finally {
       setTesting(false);
+    }
+  }
+
+  async function loadModels() {
+    if (!selectedProvider || modelsLoading) return;
+    setModelsLoading(true);
+    setModelsWarning(null);
+    try {
+      const result = await api.fetchModels(selectedProvider.id, {
+        ...(selectedProvider.base_url_editable ? { base_url: baseDraft.trim() } : {}),
+        ...(modelDraft.trim() ? { model: modelDraft.trim() } : {}),
+        ...(keyDraft.trim() ? { api_key: keyDraft.trim() } : {}),
+      });
+      setModels(result.models);
+      setModelsSource(result.source);
+      setModelsWarning(result.warning || null);
+      if (result.source === 'live') {
+        toast({
+          kind: 'success',
+          title: `Loaded ${result.models.length} live model${result.models.length === 1 ? '' : 's'}`,
+          description: `${selectedProvider.name}'s model list is now available in the picker.`,
+        });
+      }
+    } catch (error) {
+      setModels(selectedProvider.default_models);
+      setModelsSource('fallback');
+      setModelsWarning(errorText(error));
+    } finally {
+      setModelsLoading(false);
     }
   }
 
@@ -358,7 +400,8 @@ export function SetupWizard({
                   <Languages className="h-4 w-4 text-accent" />
                   <p className="mt-2.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-ink">1 · Choose</p>
                   <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
-                    DeepSeek, OpenRouter, xAI, or any OpenAI-compatible endpoint such as a local Ollama server.
+                    DeepSeek, OpenRouter, xAI, Strata (local), or any OpenAI-compatible endpoint such as a local
+                    Ollama server.
                   </p>
                 </div>
                 <div className="rounded-xl border border-border/80 bg-panel2/40 p-3.5">
@@ -404,7 +447,9 @@ export function SetupWizard({
                     ? 'key ready'
                     : provider.api_key_required
                       ? 'key required'
-                      : 'key optional';
+                      : provider.configured
+                        ? 'key optional'
+                        : 'setup needed';
                   return (
                     <button
                       key={provider.id}
@@ -446,7 +491,11 @@ export function SetupWizard({
                         <span
                           className={cn(
                             'shrink-0',
-                            provider.has_api_key ? 'text-success' : provider.api_key_required ? 'text-warning' : 'text-faint',
+                            provider.has_api_key
+                              ? 'text-success'
+                              : provider.api_key_required || !provider.configured
+                                ? 'text-warning'
+                                : 'text-faint',
                           )}
                         >
                           {keyLabel}
@@ -481,7 +530,11 @@ export function SetupWizard({
                         setBaseDraft(event.target.value);
                         setTestResult(null);
                       }}
-                      placeholder="http://localhost:11434/v1"
+                      placeholder={
+                        selectedProvider.cold_start
+                          ? 'Enter the local Strata server URL'
+                          : 'http://localhost:11434/v1'
+                      }
                       spellCheck={false}
                       autoComplete="off"
                     />
@@ -503,9 +556,23 @@ export function SetupWizard({
                 )}
 
                 <div>
-                  <label htmlFor="setup-model" className="section-label mb-1.5 block">
-                    Model
-                  </label>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="setup-model" className="section-label">
+                      Model
+                    </label>
+                    {selectedProvider.cold_start ? (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-faint transition-colors hover:text-accent disabled:opacity-50"
+                        onClick={() => void loadModels()}
+                        disabled={modelsLoading || !baseDraft.trim()}
+                        title="Load the provider's live model list"
+                      >
+                        {modelsLoading ? <Spinner className="h-3 w-3" /> : <RefreshCw className="h-3 w-3" />}
+                        Load models
+                      </button>
+                    ) : null}
+                  </div>
                   <input
                     id="setup-model"
                     list="setup-model-suggestions"
@@ -524,9 +591,22 @@ export function SetupWizard({
                       <option key={model} value={model} />
                     ))}
                   </datalist>
+                  {selectedProvider.cold_start && (modelsLoading || testing) ? (
+                    <p className="mt-1 flex items-center gap-1.5 text-[10px] leading-relaxed text-accent">
+                      <Spinner className="h-3 w-3" />
+                      {STRATA_COLD_START_HINT}
+                    </p>
+                  ) : null}
                   <p className="mt-1 text-[10px] leading-relaxed text-faint">
-                    Choose a suggestion or type any model ID. You can fetch the provider’s live model list later in
-                    Providers.
+                    {modelsWarning ? (
+                      <span className="text-warning">{modelsWarning}</span>
+                    ) : modelsSource === 'live' ? (
+                      `${models.length} live model${models.length === 1 ? '' : 's'} loaded · type any ID to override.`
+                    ) : selectedProvider.cold_start ? (
+                      'Choose a suggestion, type any model ID, or load the live list from the local server.'
+                    ) : (
+                      'Choose a suggestion or type any model ID. You can fetch the provider’s live model list later in Providers.'
+                    )}
                   </p>
                 </div>
 
@@ -726,7 +806,11 @@ export function SetupWizard({
                       className={cn('h-1.5 w-1.5 rounded-full', activeProvider.configured ? 'bg-success' : 'bg-warning')}
                       aria-hidden="true"
                     />
-                    {activeProvider.configured ? 'Ready to translate' : 'Needs a key later'}
+                    {activeProvider.configured
+                      ? 'Ready to translate'
+                      : activeProvider.api_key_required
+                        ? 'Needs a key later'
+                        : 'Needs setup later'}
                   </span>
                 </div>
               </div>
@@ -812,7 +896,7 @@ export function SetupWizard({
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => void testConnection()}
-                  disabled={busy}
+                  disabled={busy || (selectedProvider.cold_start && !baseDraft.trim())}
                 >
                   {testing ? <Spinner className="h-3.5 w-3.5" /> : <PlugZap className="h-3.5 w-3.5" />}
                   Test connection

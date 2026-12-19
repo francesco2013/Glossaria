@@ -130,6 +130,7 @@ export interface ProviderInfo {
   api_key_masked?: string | null;
   key_origin?: 'config' | 'environment' | 'draft' | null;
   configured: boolean;
+  cold_start?: boolean;
   active: boolean;
 }
 

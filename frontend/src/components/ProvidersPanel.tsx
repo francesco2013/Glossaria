@@ -31,6 +31,8 @@ function errorText(error: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
+const STRATA_COLD_START_HINT = 'Starting local model, this can take up to a minute...';
+
 export function ProvidersPanel({ state, onChange, onOpenSetup }: ProvidersPanelProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([state.active_provider]));
 
@@ -318,7 +320,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
             ) : null}
             {!provider.configured ? (
               <span className="rounded-full border border-warning/25 bg-warning/10 px-1.5 py-0.5 text-[9px] font-medium text-warning">
-                key needed
+                {provider.api_key_required ? 'key needed' : 'setup needed'}
               </span>
             ) : null}
           </div>
@@ -356,7 +358,9 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
                   setBaseDraft(event.target.value);
                   setTestResult(null);
                 }}
-                placeholder="http://localhost:11434/v1"
+                placeholder={
+                  provider.cold_start ? 'Enter the local Strata server URL' : 'http://localhost:11434/v1'
+                }
                 spellCheck={false}
                 autoComplete="off"
               />
@@ -377,7 +381,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
                 type="button"
                 className="inline-flex items-center gap-1 text-[10.5px] font-medium text-faint transition-colors hover:text-accent disabled:opacity-50"
                 onClick={refreshModels}
-                disabled={modelsLoading}
+                disabled={modelsLoading || (provider.cold_start && !baseDraft.trim())}
                 title="Load the provider's live model list"
               >
                 {modelsLoading ? (
@@ -385,7 +389,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
                 ) : (
                   <RefreshCw className="h-3 w-3" />
                 )}
-                Refresh models
+                {provider.cold_start ? 'Load models' : 'Refresh models'}
               </button>
             </div>
             <input
@@ -406,6 +410,12 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
                 <option key={model} value={model} />
               ))}
             </datalist>
+            {provider.cold_start && (modelsLoading || testing) ? (
+              <p className="mt-1 flex items-center gap-1.5 text-[10px] leading-relaxed text-accent">
+                <Spinner className="h-3 w-3" />
+                {STRATA_COLD_START_HINT}
+              </p>
+            ) : null}
             <p className="mt-1 text-[10px] leading-relaxed text-faint">
               {modelsWarning ? (
                 <span className="text-warning">{modelsWarning}</span>
@@ -577,7 +587,7 @@ function ProviderCard({ provider, active, expanded, onToggle, onActivate, onChan
               type="button"
               className="btn btn-secondary btn-sm"
               onClick={testConnection}
-              disabled={testing || busy}
+              disabled={testing || busy || (provider.cold_start && !baseDraft.trim())}
               title="Sends a tiny test prompt using the current draft settings"
             >
               {testing ? <Spinner className="h-3.5 w-3.5" /> : <PlugZap className="h-3.5 w-3.5" />}

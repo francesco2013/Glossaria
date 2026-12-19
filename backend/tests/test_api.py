@@ -378,6 +378,34 @@ def test_models_endpoint_falls_back_when_no_key_is_available(api_client_without_
     assert "No API key" in test.json()["message"]
 
 
+def test_strata_provider_is_keyless_with_live_models_and_env_defaults(tmp_path: Path, mock_provider: MockProvider):
+    env = {
+        "GLOSSARIA_STRATA_URL": "http://192.0.2.10:8090",
+        "GLOSSARIA_STRATA_MODEL": "example-local-model",
+        "GLOSSARIA_STRATA_LABEL": "Desk GPU",
+    }
+    with _client(tmp_path, env=env) as client:
+        state = client.get("/api/providers").json()
+        strata = next(provider for provider in state["providers"] if provider["id"] == "strata")
+        assert strata["name"] == "Desk GPU"
+        assert strata["base_url"] == "http://192.0.2.10:8090/v1"
+        assert strata["model"] == "example-local-model"
+        assert strata["configured"] is True
+        assert strata["api_key_required"] is False
+        assert strata["cold_start"] is True
+
+        models = client.post("/api/providers/strata/models", json={})
+        assert models.status_code == 200
+        assert models.json()["source"] == "live"
+        assert "deepseek-chat" in models.json()["models"]
+        assert mock_provider.models_calls == 1
+
+        tested = client.post("/api/providers/strata/test", json={})
+        assert tested.status_code == 200
+        assert tested.json()["ok"] is True
+        assert "example-local-model" in tested.json()["message"]
+
+
 # ---------------------------------------------------------------------------
 # Translation, streaming, export, and history
 # ---------------------------------------------------------------------------

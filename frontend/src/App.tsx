@@ -765,8 +765,12 @@ export default function App() {
     if (!activeProvider.configured) {
       toast({
         kind: 'warning',
-        title: `Add a ${activeProvider.name} API key first`,
-        description: 'Paste your key in Providers, then come back and press Translate.',
+        title: activeProvider.api_key_required
+          ? `Add a ${activeProvider.name} API key first`
+          : `Configure ${activeProvider.name} first`,
+        description: activeProvider.api_key_required
+          ? 'Paste your key in Providers, then come back and press Translate.'
+          : 'Enter its base URL and model in Providers, then come back and press Translate.',
       });
       openProviders();
       return;

@@ -46,6 +46,24 @@ def effective_deepseek(api_key: str | None = SECRET, model: str = "deepseek-chat
     )
 
 
+def effective_strata(
+    api_key: str | None = None,
+    model: str = "example-local-model",
+    base_url: str = "http://192.0.2.10:8090/v1",
+    env: dict[str, str] | None = None,
+) -> EffectiveProvider:
+    preset = PRESETS["strata"]
+    return EffectiveProvider(
+        preset=preset,
+        base_url=base_url,
+        model=model,
+        api_key=api_key,
+        key_source="config" if api_key else None,
+        stored_key=bool(api_key),
+        env=env,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Masking and persistence
 # ---------------------------------------------------------------------------
@@ -64,7 +82,13 @@ def test_default_provider_state_exposes_only_masked_information(tmp_path: Path):
     store = make_store(tmp_path, env={})
     state = store.public_state()
     assert state["active_provider"] == "deepseek"
-    assert [provider["id"] for provider in state["providers"]] == ["deepseek", "openrouter", "xai", "custom"]
+    assert [provider["id"] for provider in state["providers"]] == [
+        "deepseek",
+        "openrouter",
+        "xai",
+        "custom",
+        "strata",
+    ]
     by_id = {provider["id"]: provider for provider in state["providers"]}
     assert by_id["deepseek"]["has_api_key"] is False
     assert by_id["deepseek"]["configured"] is False
@@ -156,6 +180,78 @@ def test_config_key_overrides_env_and_clear_falls_back_to_env(tmp_path: Path):
     info2 = store2.update("deepseek", clear_api_key=True)
     assert info2["has_api_key"] is False
     assert info2["configured"] is False
+
+
+def test_strata_preset_and_environment_defaults(tmp_path: Path):
+    store = make_store(
+        tmp_path,
+        env={
+            "GLOSSARIA_STRATA_URL": "http://192.0.2.10:8090",
+            "GLOSSARIA_STRATA_MODEL": "example-local-model",
+            "GLOSSARIA_STRATA_LABEL": "Desk GPU",
+        },
+    )
+    by_id = {provider["id"]: provider for provider in store.public_state()["providers"]}
+    strata = by_id["strata"]
+
+    assert PRESETS["strata"].id == "strata"
+    assert strata["name"] == "Desk GPU"
+    assert strata["base_url"] == "http://192.0.2.10:8090/v1"
+    assert strata["default_base_url"] == "http://192.0.2.10:8090/v1"
+    assert strata["model"] == "example-local-model"
+    assert strata["default_model"] == "example-local-model"
+    assert "example-local-model" in strata["default_models"]
+    assert strata["api_key_required"] is False
+    assert strata["base_url_editable"] is True
+    assert strata["cold_start"] is True
+    assert strata["configured"] is True
+
+    effective = store.get_effective("strata")
+    assert effective.base_url == "http://192.0.2.10:8090/v1"
+    assert effective.model == "example-local-model"
+    assert effective.preset.id == "strata"
+
+
+def test_strata_is_not_configured_without_url_but_accepts_a_saved_url(tmp_path: Path):
+    store = make_store(tmp_path, env={})
+    strata = {provider["id"]: provider for provider in store.public_state()["providers"]}["strata"]
+    assert strata["name"] == "Strata (local)"
+    assert strata["base_url"] == ""
+    assert strata["default_base_url"] == ""
+    assert strata["model"] == ""
+    assert strata["base_url_editable"] is True
+    assert strata["api_key_required"] is False
+    assert strata["configured"] is False
+    with pytest.raises(ProviderConfigError, match="base URL"):
+        store.active_for_request("strata", None)
+
+    saved = store.update(
+        "strata",
+        base_url="http://192.0.2.10:8090",
+        model="example-local-model",
+    )
+    assert saved["base_url"] == "http://192.0.2.10:8090/v1"
+    assert saved["configured"] is True
+    effective = store.active_for_request("strata", None)
+    assert effective.base_url == "http://192.0.2.10:8090/v1"
+    assert effective.model == "example-local-model"
+
+
+def test_strata_env_api_key_is_optional_and_masked(tmp_path: Path):
+    store = make_store(
+        tmp_path,
+        env={
+            "GLOSSARIA_STRATA_URL": "http://192.0.2.10:8090/v1",
+            "GLOSSARIA_STRATA_MODEL": "example-local-model",
+            "GLOSSARIA_STRATA_API_KEY": "fake-key-00000004",
+        },
+    )
+    strata = {provider["id"]: provider for provider in store.public_state()["providers"]}["strata"]
+    assert strata["has_api_key"] is True
+    assert strata["key_origin"] == "environment"
+    assert strata["api_key_masked"] == "••••••••0004"
+    assert "fake-key-00000004" not in json.dumps(store.public_state())
+    assert store.get_effective("strata").api_key == "fake-key-00000004"
 
 
 def test_settings_persist_across_store_instances(tmp_path: Path):
@@ -439,6 +535,86 @@ def test_custom_local_endpoint_works_without_an_api_key(monkeypatch):
     result = asyncio.run(probe_connection(effective))
     assert result["ok"] is True
     assert all("authorization" not in request.headers for request in seen)
+
+
+def test_strata_sends_an_optional_bearer_key_only_when_configured(monkeypatch):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "example-local-model"}]})
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]},
+        )
+
+    _install_transport(monkeypatch, handler)
+    keyless = effective_strata()
+    assert asyncio.run(fetch_models(keyless)) == ["example-local-model"]
+    assert asyncio.run(chat_completion(keyless, [{"role": "user", "content": "hi"}])) == "OK"
+    assert all("authorization" not in request.headers for request in seen)
+
+    seen.clear()
+    keyed = effective_strata(api_key=SECRET)
+    assert asyncio.run(fetch_models(keyed)) == ["example-local-model"]
+    assert asyncio.run(chat_completion(keyed, [{"role": "user", "content": "hi"}])) == "OK"
+    assert all(request.headers["authorization"] == f"Bearer {SECRET}" for request in seen)
+    assert all(request.url.host == "192.0.2.10" for request in seen)
+
+
+def test_strata_cold_start_timeouts_apply_only_to_strata(monkeypatch):
+    monkeypatch.delenv("GLOSSARIA_STRATA_TIMEOUT", raising=False)
+    strata_timeout = provider_module._provider_timeout(PRESETS["strata"], 20.0)
+    assert strata_timeout.connect == 20.0
+    assert strata_timeout.read == 600.0
+
+    deepseek_timeout = provider_module._provider_timeout(PRESETS["deepseek"], 45.0)
+    assert deepseek_timeout.connect == 15.0
+    assert deepseek_timeout.read == 45.0
+
+    custom_timeout = provider_module._provider_timeout(PRESETS["custom"], 20.0)
+    assert custom_timeout.connect == 15.0
+    assert custom_timeout.read == 20.0
+
+    monkeypatch.setenv("GLOSSARIA_STRATA_TIMEOUT", "900")
+    overridden = provider_module._provider_timeout(PRESETS["strata"], 20.0)
+    assert overridden.read == 900.0
+    assert overridden.connect == 20.0
+
+    # A per-store env mapping can override the process environment too.
+    from_store = provider_module._provider_timeout(
+        PRESETS["strata"], 20.0, {"GLOSSARIA_STRATA_TIMEOUT": "720"}
+    )
+    assert from_store.read == 720.0
+
+
+def test_strata_unreachable_and_timeout_errors_are_friendly(monkeypatch):
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused", request=request)
+
+    _install_transport(monkeypatch, refused)
+    with pytest.raises(ProviderError) as excinfo:
+        asyncio.run(fetch_models(effective_strata()))
+    assert str(excinfo.value) == provider_module.STRATA_UNREACHABLE_MESSAGE
+    result = asyncio.run(probe_connection(effective_strata()))
+    assert result["ok"] is False
+    assert result["message"] == provider_module.STRATA_UNREACHABLE_MESSAGE
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.2)
+        return httpx.Response(200, json={"data": [{"id": "example-local-model"}]})
+
+    _install_transport(monkeypatch, slow)
+    slow_env = {"GLOSSARIA_STRATA_TIMEOUT": "0.05"}
+    with pytest.raises(ProviderError) as timeout_info:
+        asyncio.run(fetch_models(effective_strata(env=slow_env)))
+    timeout_message = str(timeout_info.value)
+    assert "Local Strata server" in timeout_message
+    assert "starting" in timeout_message
+    timeout_result = asyncio.run(probe_connection(effective_strata(env=slow_env)))
+    assert timeout_result["ok"] is False
+    assert timeout_result["message"] == provider_module.STRATA_TIMEOUT_MESSAGE
 
 
 def test_test_connection_reports_a_missing_model_as_failed(monkeypatch):

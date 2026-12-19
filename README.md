@@ -44,9 +44,36 @@ Most translation tools see a page and return a wall of text. Glossaria reads the
 
 ### Bring your own engine
 
-- **Four provider modes** — DeepSeek, OpenRouter, xAI, and Custom / Local for any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, a gateway, etc.).
+- **Five provider modes** — DeepSeek, OpenRouter, xAI, Strata (local, on-demand), and Custom / Local for any OpenAI-compatible endpoint (Ollama, LM Studio, vLLM, a gateway, etc.).
+- **Strata cold starts** — point Glossaria at a self-hosted OpenAI-compatible server that loads its model on the first request and sleeps after idle. Longer connect/read timeouts, live model loading, and a cold-start hint are built in.
 - **Managed in the app** — add, replace, or clear keys, refresh live model lists, test a connection, and switch the active provider from the Providers panel.
 - **Keys stay local** — saved keys go to a gitignored `config.json` with `0600` permissions inside a `0700` directory. The API only returns a mask, and keys never enter history, exports, or logs. Environment variables can provide keys when no saved key exists.
+
+#### Strata (local, on-demand) configuration
+
+Strata is an OpenAI-compatible server that starts its model on demand (the first request can take 20–60 seconds) and shuts down after idle. Configure its defaults through environment variables before starting Glossaria; they are only defaults, so a URL or model saved from the Providers panel still takes precedence.
+
+| Variable | Purpose |
+| --- | --- |
+| `GLOSSARIA_STRATA_URL` | Default base URL (for example `http://192.0.2.10:8090/v1`). If unset, the preset appears as not configured and you can still enter a URL in the UI. |
+| `GLOSSARIA_STRATA_MODEL` | Default model ID, preselected in the Providers panel and setup wizard. |
+| `GLOSSARIA_STRATA_LABEL` | Optional display label for the preset. |
+| `GLOSSARIA_STRATA_API_KEY` | Optional bearer key, sent only when set. It is masked by the API and never logged. |
+| `GLOSSARIA_STRATA_TIMEOUT` | Optional read-timeout override in seconds. Defaults to 600 s; the connect timeout is 20 s. |
+
+The Strata preset defaults to a 20 s connect timeout and a 600 s read timeout for model listing, connection tests, and translations. Other providers keep their normal timeouts. Use **Load models** in Providers or the setup wizard to fetch the live list from `GET {base}/models`; the first request may show *Starting local model, this can take up to a minute...*. If the host is asleep or still starting, Glossaria reports that the local Strata server is unreachable or still starting.
+
+Example environment values (placeholders only):
+
+```bash
+GLOSSARIA_STRATA_URL=http://192.0.2.10:8090/v1
+GLOSSARIA_STRATA_MODEL=example-local-model
+GLOSSARIA_STRATA_LABEL=Desk GPU
+GLOSSARIA_STRATA_API_KEY=
+GLOSSARIA_STRATA_TIMEOUT=600
+```
+
+For a systemd unit, use `Environment=` lines with the same names, for example `Environment=GLOSSARIA_STRATA_URL=http://192.0.2.10:8090/v1` and `Environment=GLOSSARIA_STRATA_MODEL=example-local-model`. Keep any real key in a protected environment file or credential store rather than in committed files.
 
 ### Translate with editorial control
 
@@ -123,7 +150,7 @@ The built UI uses relative asset and API URLs, so it can be served under a subpa
 .venv/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
 cd backend
-../.venv/bin/pytest -q        # 109 tests
+../.venv/bin/pytest -q        # 116 tests
 
 cd ../frontend
 npm run typecheck
@@ -139,7 +166,7 @@ upload / paste / camera photo
    parser registry (PDF + OCR, DOCX, ODT, PPTX, XLSX, Markdown, HTML, EPUB, RTF, subtitles, JSON/YAML/PO, images)
              │  ParsedDocument: typed blocks + metadata + warnings
              ▼
-   structure-aware chunker ──► provider adapter (DeepSeek · OpenRouter · xAI · Custom / Local)
+   structure-aware chunker ──► provider adapter (DeepSeek · OpenRouter · xAI · Strata · Custom / Local)
              │  SSE block stream (chunk_start · block · done)
              ▼
    editable output blocks ──► local SQLite history

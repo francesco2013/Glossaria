@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import tempfile
 import time
@@ -38,6 +39,18 @@ class ProviderKeyMissingError(ProviderConfigError):
     pass
 
 
+STRATA_PROVIDER_ID = "strata"
+STRATA_UNREACHABLE_MESSAGE = (
+    "Local Strata server is unreachable or still starting; check that the host is awake."
+)
+STRATA_TIMEOUT_MESSAGE = (
+    "Local Strata server did not respond in time. It may still be starting; "
+    "check that the host is awake and try again."
+)
+STRATA_DEFAULT_TIMEOUT = 600.0
+STRATA_CONNECT_TIMEOUT = 20.0
+
+
 @dataclass(frozen=True)
 class ProviderPreset:
     id: str
@@ -50,6 +63,14 @@ class ProviderPreset:
     env_vars: tuple[str, ...]
     base_url_editable: bool = False
     homepage: str = ""
+    # Optional environment overrides for a preset's runtime defaults.
+    env_base_url: str | None = None
+    env_default_model: str | None = None
+    env_label: str | None = None
+    env_timeout: str | None = None
+    # On-demand local servers may cold-start on the first request and need
+    # much more generous connect/read timeouts than hosted APIs.
+    cold_start: bool = False
 
 
 PRESETS: dict[str, ProviderPreset] = {
@@ -105,9 +126,26 @@ PRESETS: dict[str, ProviderPreset] = {
         base_url_editable=True,
         homepage="https://ollama.com/",
     ),
+    "strata": ProviderPreset(
+        id="strata",
+        name="Strata (local)",
+        description="Self-hosted OpenAI-compatible server that starts on demand and sleeps when idle.",
+        base_url="",
+        default_model="",
+        models=[],
+        api_key_required=False,
+        env_vars=("GLOSSARIA_STRATA_API_KEY",),
+        base_url_editable=True,
+        homepage="",
+        env_base_url="GLOSSARIA_STRATA_URL",
+        env_default_model="GLOSSARIA_STRATA_MODEL",
+        env_label="GLOSSARIA_STRATA_LABEL",
+        env_timeout="GLOSSARIA_STRATA_TIMEOUT",
+        cold_start=True,
+    ),
 }
 
-PROVIDER_ORDER = ["deepseek", "openrouter", "xai", "custom"]
+PROVIDER_ORDER = ["deepseek", "openrouter", "xai", "custom", "strata"]
 
 
 def _normalize_base_url(value: str, *, editable: bool) -> str:
@@ -162,6 +200,9 @@ class EffectiveProvider:
     api_key: str | None = None
     key_source: str | None = None
     stored_key: bool = False
+    # The environment the provider was resolved with, used only for
+    # non-secret runtime tuning such as local cold-start timeouts.
+    env: Mapping[str, str] | None = field(default=None, repr=False, compare=False)
 
     @property
     def key_required(self) -> bool:
@@ -274,11 +315,41 @@ class ProviderStore:
         self._load()
         return dict(self._state.get("providers", {}).get(provider_id, {}))
 
-    def _effective(self, preset: ProviderPreset, entry: dict[str, Any]) -> EffectiveProvider:
+    def _preset_base_url(self, preset: ProviderPreset) -> str:
         base_url = preset.base_url
+        if preset.env_base_url:
+            raw = (self.env.get(preset.env_base_url) or "").strip()
+            if raw:
+                try:
+                    base_url = _normalize_base_url(raw, editable=True)
+                except ProviderConfigError:
+                    base_url = ""
+            else:
+                base_url = ""
+        return base_url
+
+    def _preset_default_model(self, preset: ProviderPreset) -> str:
+        model = preset.default_model
+        if preset.env_default_model:
+            raw = (self.env.get(preset.env_default_model) or "").strip()
+            if raw:
+                model = raw
+        return model
+
+    def _preset_label(self, preset: ProviderPreset) -> str:
+        label = preset.name
+        if preset.env_label:
+            raw = (self.env.get(preset.env_label) or "").strip()
+            if raw:
+                label = raw
+        return label
+
+    def _effective(self, preset: ProviderPreset, entry: dict[str, Any]) -> EffectiveProvider:
+        base_url = self._preset_base_url(preset)
         if preset.base_url_editable and isinstance(entry.get("base_url"), str):
             base_url = entry["base_url"]
-        model = entry.get("model") if isinstance(entry.get("model"), str) else preset.default_model
+        default_model = self._preset_default_model(preset)
+        model = entry.get("model") if isinstance(entry.get("model"), str) else default_model
         stored_key = entry.get("api_key") if isinstance(entry.get("api_key"), str) else None
         env_key = _env_lookup(self.env, preset)
         if stored_key:
@@ -290,10 +361,11 @@ class ProviderStore:
         return EffectiveProvider(
             preset=preset,
             base_url=base_url,
-            model=model or preset.default_model,
+            model=model or default_model,
             api_key=key,
             key_source=source,
             stored_key=bool(stored_key),
+            env=self.env,
         )
 
     def active_provider_id(self) -> str:
@@ -325,23 +397,29 @@ class ProviderStore:
         preset = PRESETS[provider_id]
         effective = self.get_effective(provider_id)
         key_ok = bool(effective.api_key) or not preset.api_key_required
+        default_base_url = self._preset_base_url(preset)
+        default_model = self._preset_default_model(preset)
+        default_models = list(preset.models)
+        if default_model and default_model not in default_models:
+            default_models.insert(0, default_model)
         return {
             "id": preset.id,
-            "name": preset.name,
+            "name": self._preset_label(preset),
             "description": preset.description,
             "base_url": effective.base_url,
-            "default_base_url": preset.base_url,
+            "default_base_url": default_base_url,
             "base_url_editable": preset.base_url_editable,
             "api_key_required": preset.api_key_required,
             "env_vars": list(preset.env_vars),
             "homepage": preset.homepage,
-            "default_models": list(preset.models),
-            "default_model": preset.default_model,
+            "default_models": default_models,
+            "default_model": default_model,
             "model": effective.model,
             "has_api_key": bool(effective.api_key),
             "api_key_masked": mask_key(effective.api_key),
             "key_origin": effective.key_source,
-            "configured": key_ok,
+            "configured": key_ok and bool(effective.base_url) and bool(effective.model),
+            "cold_start": preset.cold_start,
             "active": provider_id == self.active_provider_id(),
         }
 
@@ -417,12 +495,23 @@ class ProviderStore:
                 api_key=effective.api_key,
                 key_source=effective.key_source,
                 stored_key=effective.stored_key,
+                env=effective.env,
             )
         if effective.preset.api_key_required and not effective.api_key:
             env_names = " or ".join(effective.preset.env_vars[:2])
             raise ProviderKeyMissingError(
                 f"No API key is configured for {effective.preset.name}. Add one in Settings → Providers "
                 f"or set {env_names}."
+            )
+        if not effective.base_url:
+            raise ProviderConfigError(
+                f"{effective.preset.name} does not have a base URL configured. "
+                "Add one in Settings → Providers."
+            )
+        if not effective.model:
+            raise ProviderConfigError(
+                f"{effective.preset.name} does not have a model selected. "
+                "Choose one in Settings → Providers."
             )
         return effective
 
@@ -468,6 +557,7 @@ class ProviderStore:
             api_key=resolved_key,
             key_source=resolved_source,
             stored_key=effective.stored_key,
+            env=effective.env,
         )
 
 
@@ -492,9 +582,70 @@ def _clean_error_body(text: str, key: str | None) -> str:
     return value[:400]
 
 
-def _make_client(timeout: float) -> httpx.AsyncClient:
+def _timeout_env_value(name: str, env: Mapping[str, str] | None) -> str:
+    if env is not None:
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    # Fall back to the process environment so tests and deployments can tune
+    # the timeout even when a store was created with a narrower env mapping.
+    return (os.environ.get(name) or "").strip()
+
+
+def _read_timeout(provider: ProviderPreset, requested: float, env: Mapping[str, str] | None = None) -> float:
+    if provider.cold_start:
+        raw = _timeout_env_value(provider.env_timeout or "GLOSSARIA_STRATA_TIMEOUT", env)
+        if raw:
+            try:
+                value = float(raw)
+            except ValueError:
+                value = 0.0
+            if math.isfinite(value) and value > 0:
+                return value
+        return STRATA_DEFAULT_TIMEOUT
+    return requested
+
+
+def _provider_timeout(
+    provider: ProviderPreset | None,
+    timeout: float,
+    env: Mapping[str, str] | None = None,
+) -> httpx.Timeout:
+    if provider is not None and provider.cold_start:
+        read_timeout = _read_timeout(provider, timeout, env)
+        return httpx.Timeout(read_timeout, connect=min(STRATA_CONNECT_TIMEOUT, read_timeout))
+    return httpx.Timeout(timeout, connect=min(15.0, timeout))
+
+
+def _make_client(
+    timeout: float,
+    *,
+    provider: ProviderPreset | None = None,
+    env: Mapping[str, str] | None = None,
+) -> httpx.AsyncClient:
     transport = _transport_override
-    return httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(15.0, timeout)), transport=transport)
+    return httpx.AsyncClient(timeout=_provider_timeout(provider, timeout, env), transport=transport)
+
+
+def _request_error(provider: ProviderPreset, url: str, exc: Exception) -> ProviderError:
+    if provider.cold_start:
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return ProviderError(STRATA_UNREACHABLE_MESSAGE, retryable=True)
+        if isinstance(exc, httpx.TimeoutException):
+            return ProviderError(STRATA_TIMEOUT_MESSAGE, retryable=True)
+        return ProviderError(
+            f"Could not reach {provider.name}. Check that the host is awake and the base URL is correct.",
+            retryable=True,
+        )
+    if isinstance(exc, httpx.TimeoutException):
+        return ProviderError(
+            f"{provider.name} did not respond in time. Check your connection or try a faster model.",
+            retryable=True,
+        )
+    return ProviderError(
+        f"Could not reach {provider.name} at {url}: {type(exc).__name__}. Check the base URL and network.",
+        retryable=True,
+    )
 
 
 def _headers(provider: ProviderPreset, api_key: str | None) -> dict[str, str]:
@@ -557,21 +708,27 @@ async def _request_with_retries(
     headers: dict[str, str],
     json_body: dict[str, Any] | None = None,
     attempts: int = 3,
+    request_timeout: float | None = None,
 ) -> httpx.Response:
     last_error: ProviderError | None = None
     for attempt in range(attempts):
         try:
-            response = await client.request(method, url, headers=headers, json=json_body)
+            if request_timeout is not None:
+                # Cold-start providers get an explicit application-level read
+                # timeout in addition to httpx's transport timeout. This also
+                # makes offline MockTransport tests deterministic.
+                response = await asyncio.wait_for(
+                    client.request(method, url, headers=headers, json=json_body),
+                    timeout=request_timeout,
+                )
+            else:
+                response = await client.request(method, url, headers=headers, json=json_body)
         except httpx.TimeoutException as exc:
-            last_error = ProviderError(
-                f"{provider.name} did not respond in time. Check your connection or try a faster model.",
-                retryable=True,
-            )
+            last_error = _request_error(provider, url, exc)
+        except asyncio.TimeoutError:
+            last_error = _request_error(provider, url, httpx.ReadTimeout("request timed out"))
         except httpx.RequestError as exc:
-            last_error = ProviderError(
-                f"Could not reach {provider.name} at {url}: {type(exc).__name__}. Check the base URL and network.",
-                retryable=True,
-            )
+            last_error = _request_error(provider, url, exc)
         else:
             if response.status_code < 400:
                 return response
@@ -625,11 +782,23 @@ def _extract_models(payload: Any) -> list[str]:
 
 async def fetch_models(effective: EffectiveProvider, *, timeout: float = 20.0) -> list[str]:
     provider = effective.preset
+    if not effective.base_url:
+        raise ProviderConfigError(
+            f"Enter a base URL for {provider.name} before loading models."
+        )
     url = f"{effective.base_url.rstrip('/')}/models"
     headers = _headers(provider, effective.api_key)
-    async with _make_client(timeout) as client:
+    async with _make_client(timeout, provider=provider, env=effective.env) as client:
+        request_timeout = _read_timeout(provider, timeout, effective.env) if provider.cold_start else None
         response = await _request_with_retries(
-            client, "GET", url, provider=provider, api_key=effective.api_key, headers=headers, attempts=2
+            client,
+            "GET",
+            url,
+            provider=provider,
+            api_key=effective.api_key,
+            headers=headers,
+            attempts=2,
+            request_timeout=request_timeout,
         )
     try:
         payload = response.json()
@@ -673,6 +842,14 @@ async def chat_completion(
 ) -> str:
     """Call an OpenAI-compatible /chat/completions endpoint and return assistant text."""
     provider = effective.preset
+    if not effective.base_url:
+        raise ProviderConfigError(
+            f"Enter a base URL for {provider.name} before translating."
+        )
+    if not effective.model:
+        raise ProviderConfigError(
+            f"Choose a model for {provider.name} before translating."
+        )
     url = f"{effective.base_url.rstrip('/')}/chat/completions"
     headers = _headers(provider, effective.api_key)
     payload: dict[str, Any] = {
@@ -683,9 +860,10 @@ async def chat_completion(
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     owns_client = client is None
-    http_client = client or _make_client(timeout)
+    http_client = client or _make_client(timeout, provider=provider, env=effective.env)
     try:
         try:
+            request_timeout = _read_timeout(provider, timeout, effective.env) if provider.cold_start else None
             response = await _request_with_retries(
                 http_client,
                 "POST",
@@ -695,6 +873,7 @@ async def chat_completion(
                 headers=headers,
                 json_body=payload,
                 attempts=attempts,
+                request_timeout=request_timeout,
             )
         except ProviderError:
             raise
@@ -797,6 +976,7 @@ async def test_connection(
             api_key=effective.api_key,
             key_source=effective.key_source,
             stored_key=effective.stored_key,
+            env=effective.env,
         )
         try:
             await chat_completion(
