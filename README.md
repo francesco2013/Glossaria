@@ -23,7 +23,7 @@
     <img src="docs/media/demo.gif" alt="Animated walkthrough: uploading a DOCX sample, watching the reading overlay, translating it block by block, switching sidebar tabs, and opening the export menu." width="900">
   </a>
 </p>
-<p align="center"><sub>Upload a DOCX sample, watch the reading overlay and live translation, switch views, then open the format-preserving export menu. <a href="docs/media/demo.mp4">Watch the 18-second MP4</a>. Captures use a local OpenAI-compatible mock provider and synthetic sample content; no hosted model, real API key, or personal document is involved.</sub></p>
+<p align="center"><em>Upload a document, watch live block-by-block translation, and export in the original format &mdash; <a href="docs/media/demo.mp4">watch the 18-second MP4</a>.</em></p>
 
 <p align="center">
   <a href="#what-glossaria-does">What it does</a> ·
