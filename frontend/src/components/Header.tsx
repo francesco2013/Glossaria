@@ -10,6 +10,7 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
   onOpenProviders: () => void;
+  onNewTranslation: () => void;
 }
 
 export function BrandMark({ className = 'h-9 w-9' }: { className?: string }) {
@@ -26,7 +27,14 @@ export function BrandMark({ className = 'h-9 w-9' }: { className?: string }) {
   );
 }
 
-export function Header({ providers, theme, onToggleTheme, onToggleSidebar, onOpenProviders }: HeaderProps) {
+export function Header({
+  providers,
+  theme,
+  onToggleTheme,
+  onToggleSidebar,
+  onOpenProviders,
+  onNewTranslation,
+}: HeaderProps) {
   const active = providers?.providers.find((provider) => provider.active) || null;
   const configured = active ? active.configured : true;
 
@@ -42,17 +50,23 @@ export function Header({ providers, theme, onToggleTheme, onToggleSidebar, onOpe
         <PanelLeft className="h-[17px] w-[17px]" />
       </button>
 
-      <div className="flex min-w-0 items-center gap-2.5">
+      <button
+        type="button"
+        onClick={onNewTranslation}
+        className="group -ml-2 flex min-w-0 items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-panel2/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+        aria-label="New translation — return to the upload screen"
+        title="New translation"
+      >
         <BrandMark />
         <div className="min-w-0">
-          <div className="font-display text-[22px] font-medium leading-none tracking-[-0.015em] text-ink md:text-[25px]">
+          <div className="font-display text-[22px] font-medium leading-none tracking-[-0.015em] text-ink transition-colors group-hover:text-accent md:text-[25px]">
             Glossaria
           </div>
           <div className="mt-1 hidden text-[9px] font-semibold uppercase tracking-[0.24em] text-faint md:block">
             Local document atelier
           </div>
         </div>
-      </div>
+      </button>
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <button

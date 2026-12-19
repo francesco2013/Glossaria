@@ -37,6 +37,7 @@ import {
   needsTranslation,
   resetOutputBlock,
 } from './lib/utils';
+import { newTranslationSession } from './lib/newTranslation';
 import { Header, BrandMark } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { EmptyState } from './components/EmptyState';
@@ -683,6 +684,30 @@ export default function App() {
     }
   }, [installDocument, toast]);
 
+  const handleNewTranslation = useCallback(() => {
+    const reset = newTranslationSession(jobIdRef.current, jobStatus);
+    closeStream();
+    setJob(reset.jobId);
+    applyDoc(reset.doc);
+    setBlocks(reset.outputBlocks);
+    setJobStatus(reset.jobStatus);
+    setJobError(reset.jobError);
+    setOutputTargetLanguage(reset.outputTargetLanguage);
+    setProgress(reset.progress);
+    setDocSession((value) => value + 1);
+    setSidebarOpen(false);
+    setCameraOpen(false);
+    setPasteOpen(false);
+    if (reset.backgroundJobId) {
+      toast({
+        kind: 'info',
+        title: 'Translation continues in the background',
+        description: 'Reopen it from Recent translations whenever you are ready.',
+      });
+    }
+    void refreshHistory();
+  }, [applyDoc, closeStream, jobStatus, refreshHistory, setBlocks, setJob, toast]);
+
   const handleSetupFinished = useCallback(
     (action: SetupAction) => {
       setWizardOpen(false);
@@ -1148,6 +1173,7 @@ export default function App() {
         onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
         onToggleSidebar={() => setSidebarOpen(true)}
         onOpenProviders={openProviders}
+        onNewTranslation={handleNewTranslation}
       />
 
       <div className="relative flex min-h-0 flex-1">
@@ -1162,6 +1188,7 @@ export default function App() {
               onGlossaryChange={setGlossary}
               history={sidebarHistory}
               languages={catalog.languages}
+              onNewTranslation={handleNewTranslation}
               onOpenSetup={openSetupGuide}
             />
           </div>
@@ -1194,6 +1221,7 @@ export default function App() {
               onEditRows={handleEditRows}
               onOpenProviders={openProviders}
               onOpenGlossary={openGlossary}
+              onNewTranslation={handleNewTranslation}
               onPickFile={() => fileInputRef.current?.click()}
               onOpenCamera={openCamera}
               onOpenPaste={openPaste}
@@ -1230,6 +1258,7 @@ export default function App() {
                   onGlossaryChange={setGlossary}
                   history={sidebarHistory}
                   languages={catalog.languages}
+                  onNewTranslation={handleNewTranslation}
                   onOpenSetup={openSetupGuide}
                   onClose={() => setSidebarOpen(false)}
                 />

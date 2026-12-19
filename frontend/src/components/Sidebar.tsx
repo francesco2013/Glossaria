@@ -1,4 +1,4 @@
-import { BookMarked, History, KeyRound, X } from 'lucide-react';
+import { BookMarked, FilePlus2, History, KeyRound, X } from 'lucide-react';
 import type {
   GlossaryTerm,
   HistoryItem,
@@ -30,6 +30,7 @@ interface SidebarProps {
     onRequestDelete: (item: HistoryItem) => void;
   };
   languages: Language[];
+  onNewTranslation: () => void;
   onOpenSetup?: () => void;
   onClose?: () => void;
 }
@@ -49,6 +50,7 @@ export function Sidebar({
   onGlossaryChange,
   history,
   languages,
+  onNewTranslation,
   onOpenSetup,
   onClose,
 }: SidebarProps) {
@@ -63,10 +65,20 @@ export function Sidebar({
         </div>
       ) : null}
       <div className="shrink-0 px-3 pt-3">
+        <button
+          type="button"
+          onClick={onNewTranslation}
+          className="btn btn-primary btn-sm w-full justify-start shadow-[0_1px_0_0_rgb(255_255_255/0.18)_inset,0_10px_24px_-14px_rgb(var(--accent)/0.7)]"
+          title="Start a new translation"
+          aria-label="New translation"
+        >
+          <FilePlus2 className="h-4 w-4" />
+          New translation
+        </button>
         <div
           role="tablist"
           aria-label="Sidebar sections"
-          className="flex items-center gap-0.5 rounded-xl border border-border/70 bg-panel2/55 p-1"
+          className="mt-2.5 flex items-center gap-0.5 rounded-xl border border-border/70 bg-panel2/55 p-1"
         >
           {TABS.map((item) => {
             const Icon = item.icon;

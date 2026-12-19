@@ -81,6 +81,7 @@ For a systemd unit, use `Environment=` lines with the same names, for example `E
 - **83 target languages and 5 registers** — Natural, Formal, Technical, Literary, and Concise.
 - **Glossary enforcement** — keep terminology consistent with source → target pairs, or mark a term as *do not translate*.
 - **Live block streaming** — structure-aware chunks arrive over SSE; the progress strip reports blocks and chunks and offers Cancel. Retry any failed block or all unfinished blocks.
+- **Start over cleanly** — a labeled **New translation** action in the sidebar and workspace toolbar, plus the Glossaria brand link, returns to the upload screen. Saved history stays in the sidebar, and a running translation continues in the background if you leave it.
 - **Synchronized split-pane editing** — hover a block to highlight its counterpart, scroll the panes together, and click any translated block to refine it inline. Edits auto-save. Copy single blocks or the whole document.
 
 ### Keep it local, finish anywhere
@@ -154,6 +155,7 @@ cd backend
 
 cd ../frontend
 npm run typecheck
+npm test
 npm run build
 ```
 
@@ -183,7 +185,7 @@ upload / paste / camera photo
 | Interface | `frontend/src/` | React + TypeScript + Tailwind workspace, camera capture, setup guide, SSE client |
 | Local state | `backend/data/` | `config.json` (keys, providers, setup flag; `0600`) and `glossaria.sqlite3` |
 
-Interactive FastAPI docs are available at `/docs` while the server is running. The backend test suite covers parsing, chunking, providers, exporters, jobs, history, setup, language detection, telemetry guards, and more; the frontend is type-checked with `tsc`.
+Interactive FastAPI docs are available at `/docs` while the server is running. The backend test suite covers parsing, chunking, providers, exporters, jobs, history, setup, language detection, telemetry guards, and more; the frontend test suite covers new-translation navigation, and the frontend is type-checked with `tsc`.
 
 ## Supported Formats
 

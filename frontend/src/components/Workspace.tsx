@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   CircleSlash,
   ClipboardPaste,
+  FilePlus2,
   KeyRound,
   Languages,
   Loader2,
@@ -68,6 +69,7 @@ interface WorkspaceProps {
   onEditRows: (index: number, rows: string[][]) => void;
   onOpenProviders: () => void;
   onOpenGlossary: () => void;
+  onNewTranslation: () => void;
   onPickFile: () => void;
   onOpenCamera: () => void;
   onOpenPaste: () => void;
@@ -202,6 +204,7 @@ export function Workspace({
   onEditRows,
   onOpenProviders,
   onOpenGlossary,
+  onNewTranslation,
   onPickFile,
   onOpenCamera,
   onOpenPaste,
@@ -430,6 +433,16 @@ export function Workspace({
         </div>
 
         <div className="mt-3.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onNewTranslation}
+            title="Start a new translation"
+            aria-label="New translation"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            New translation
+          </button>
           <div className="flex min-w-0 items-center gap-1.5 rounded-xl border border-border bg-panel/70 p-1">
             <div className="flex min-w-0 items-center gap-1.5 pl-1">
               <span className="hidden pl-1 text-[9px] font-semibold uppercase tracking-[0.16em] text-faint sm:inline">
