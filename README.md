@@ -30,7 +30,8 @@
   <a href="#visual-gallery">Visual gallery</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#supported-formats">Formats</a>
+  <a href="#supported-formats">Formats</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 ## What Glossaria Does
