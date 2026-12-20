@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Multi-document selection from the file picker and drag-and-drop on every
+  upload entry point, with mixed formats in one selection.
+- Sequential queue with per-document states (queued, parsing, translating,
+  completed, failed, cancelled), overall progress, cancel-one / cancel-rest,
+  and retry for failed documents.
+- Combined batch view with document headings and jump navigation, per-document
+  view, a batch summary, and single-document or whole-batch export.
+
+### Changed
+
+- Redesigned the mobile workspace so the translated text starts near the top:
+  queue details and errors collapse into a compact summary bar, duplicate
+  document lists were removed, and header controls no longer clip.
+- Improved chunking, translation prompts, and provider retry handling to reduce
+  untranslated blocks, and made queue/history state recover after a refresh.
+- PDF exports rebuild a readable translated layout when scanned pages, rotated
+  text, or overflowing text would otherwise be left out.
+- `start.sh` preserves and rebuilds an unusable virtual environment after a
+  Python upgrade.
+
+### Fixed
+
+- Queue, SSE, cancellation, history, and export edge cases found during a full
+  hands-on review; fewer re-renders while streaming.
+- Security-gate cleanup: non-cryptographic MD5 calls are marked
+  `usedforsecurity=False`, and fake test API keys were replaced with synthetic
+  placeholders.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added
