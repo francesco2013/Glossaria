@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import zipfile
 
+from ebooklib.consts import NAMESPACES as EBOOKLIB_NAMESPACES
+
 from app.exporters.base import ExportContext, ExporterError, register_exporter
 from app.exporters.html_formats import render_html
 from app.exporters.html_inplace import export_epub_inplace
@@ -24,16 +26,21 @@ def _fallback_epub(ctx: ExportContext) -> bytes:
     title = _escape_xml(ctx.title or "Translated document")
     language = (ctx.target_language or "en").replace('"', "")
     body = render_html(ctx)
+    container_ns = EBOOKLIB_NAMESPACES["CONTAINERNS"]
+    opf_ns = EBOOKLIB_NAMESPACES["OPF"]
+    dc_ns = EBOOKLIB_NAMESPACES["DC"]
+    xhtml_ns = EBOOKLIB_NAMESPACES["XHTML"]
+    epub_ns = EBOOKLIB_NAMESPACES["EPUB"]
     container = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        f'<container version="1.0" xmlns="{container_ns}">'
         "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" "
         'media-type="application/oebps-package+xml"/></rootfiles></container>'
     )
     opf = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">'
-        f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<package xmlns="{opf_ns}" version="3.0" unique-identifier="book-id">'
+        f'<metadata xmlns:dc="{dc_ns}">'
         f'<dc:identifier id="book-id">glossaria-export</dc:identifier>'
         f"<dc:title>{title}</dc:title><dc:language>{language}</dc:language></metadata>"
         '<manifest><item id="content" href="content.xhtml" media-type="application/xhtml+xml"/>'
@@ -42,7 +49,7 @@ def _fallback_epub(ctx: ExportContext) -> bytes:
     )
     nav = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+        f'<html xmlns="{xhtml_ns}" xmlns:epub="{epub_ns}">'
         f"<head><title>{title}</title></head><body>"
         '<nav epub:type="toc" id="toc"><h1>Contents</h1><ol><li><a href="content.xhtml">'
         f"{title}</a></li></ol></nav></body></html>"

@@ -6,9 +6,12 @@ import json
 
 import yaml
 from yaml.nodes import MappingNode, ScalarNode, SequenceNode
+from yaml.resolver import BaseResolver
 
 from app.exporters.base import ExportContext, ExporterError, register_exporter
 from app.parsers.utils import decode_bytes
+
+_STRING_TAG = BaseResolver.DEFAULT_SCALAR_TAG
 
 
 def _string_nodes(node: object, path: list[object], found: dict[tuple[object, ...], ScalarNode]) -> None:
@@ -17,7 +20,7 @@ def _string_nodes(node: object, path: list[object], found: dict[tuple[object, ..
             key = str(getattr(key_node, "value", ""))
             child_path = [*path, key]
             if isinstance(value_node, ScalarNode):
-                if getattr(value_node, "tag", "") == "tag:yaml.org,2002:str":
+                if getattr(value_node, "tag", "") == _STRING_TAG:
                     found[tuple(child_path)] = value_node
             elif isinstance(value_node, (MappingNode, SequenceNode)):
                 _string_nodes(value_node, child_path, found)
@@ -26,7 +29,7 @@ def _string_nodes(node: object, path: list[object], found: dict[tuple[object, ..
         for index, value_node in enumerate(node.value):
             child_path = [*path, index]
             if isinstance(value_node, ScalarNode):
-                if getattr(value_node, "tag", "") == "tag:yaml.org,2002:str":
+                if getattr(value_node, "tag", "") == _STRING_TAG:
                     found[tuple(child_path)] = value_node
             elif isinstance(value_node, (MappingNode, SequenceNode)):
                 _string_nodes(value_node, child_path, found)

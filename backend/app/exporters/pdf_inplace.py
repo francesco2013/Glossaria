@@ -90,10 +90,20 @@ def _resolve_font(text: str, *, bold: bool, italic: bool) -> tuple[str, str | No
             continue
         covered, missing = _coverage(font, text)
         if covered:
-            name = "glossaria" + hashlib.md5(path.encode("utf-8")).hexdigest()[:8]
+            name = (
+                "glossaria"
+                + hashlib.md5(
+                    path.encode("utf-8"), usedforsecurity=False
+                ).hexdigest()[:8]
+            )
             return name, path
         if best is None or missing < best[0]:
-            name = "glossaria" + hashlib.md5(path.encode("utf-8")).hexdigest()[:8]
+            name = (
+                "glossaria"
+                + hashlib.md5(
+                    path.encode("utf-8"), usedforsecurity=False
+                ).hexdigest()[:8]
+            )
             best = (missing, name, path)
     if best is not None:
         return best[1], best[2]
