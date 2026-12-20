@@ -18,6 +18,14 @@ BlockType = Literal[
     "caption",
 ]
 BlockStatus = Literal["pending", "translating", "done", "error", "cancelled", "kept"]
+DocumentState = Literal[
+    "queued",
+    "parsing",
+    "translating",
+    "completed",
+    "failed",
+    "cancelled",
+]
 
 
 class GlossaryTerm(BaseModel):
@@ -109,8 +117,63 @@ class CreateJobRequest(BaseModel):
     title: str | None = None
 
 
+class CreateBatchRequest(BaseModel):
+    """A group of documents processed sequentially in one queue."""
+
+    documents: list[CreateJobRequest] = Field(min_length=1, max_length=50)
+    settings: TranslationSettings
+    title: str | None = None
+
+
 class RetryRequest(BaseModel):
     block_indices: list[int] | None = None
+
+
+class BatchRetryRequest(BaseModel):
+    item_ids: list[str] | None = None
+
+
+class BatchItemSummary(BaseModel):
+    item_id: str
+    index: int
+    position: int
+    filename: str | None = None
+    title: str | None = None
+    format: str | None = None
+    size: int = 0
+    state: DocumentState
+    error: str | None = None
+    job_id: str | None = None
+    history_id: str | None = None
+    translated_blocks: int = 0
+    total_translatable_blocks: int = 0
+    total_blocks: int = 0
+    chunk_count: int = 0
+    progress: int = 0
+
+
+class BatchSummary(BaseModel):
+    batch_id: str
+    id: str
+    title: str
+    status: str
+    error: str | None = None
+    run_id: int = 0
+    documents: list[BatchItemSummary] = Field(default_factory=list)
+    total_documents: int = 0
+    current_index: int = 0
+    current_item_id: str | None = None
+    completed_documents: int = 0
+    failed_documents: int = 0
+    cancelled_documents: int = 0
+    pending_documents: int = 0
+    translated_blocks: int = 0
+    total_translatable_blocks: int = 0
+    provider: str = ""
+    model: str | None = None
+    target_language: str = ""
+    created_at: str
+    updated_at: str
 
 
 class HistoryUpdate(BaseModel):
@@ -134,6 +197,7 @@ class ProviderTestRequest(BaseModel):
 class ExportRequest(BaseModel):
     format: str
     job_id: str | None = None
+    batch_id: str | None = None
     document: ParsedDocument | None = None
     output_blocks: list[OutputBlock] | None = None
     title: str | None = None
@@ -158,6 +222,8 @@ class HistoryItem(BaseModel):
     updated_at: str
     excerpt_source: str = ""
     excerpt_translated: str = ""
+    batch_id: str | None = None
+    batch_index: int | None = None
 
 
 class HistoryRecord(HistoryItem):

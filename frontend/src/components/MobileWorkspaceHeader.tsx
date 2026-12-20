@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { JobStatus, Language, Prefs, StyleOption } from '../types';
 import { cn } from '../lib/utils';
+import { useFileDrop } from '../lib/fileDrop';
 import { Select, Spinner } from './ui';
 
 interface MobileWorkspaceHeaderProps {
@@ -40,6 +41,7 @@ interface MobileWorkspaceHeaderProps {
   onTranslate: () => void;
   onCancel: () => void;
   onRetryAll: () => void;
+  onDropFiles?: (files: File[]) => void;
 }
 
 function MobileWarningsPill({ warnings }: { warnings: string[] }) {
@@ -104,12 +106,18 @@ export function MobileWorkspaceHeader({
   onTranslate,
   onCancel,
   onRetryAll,
+  onDropFiles,
 }: MobileWorkspaceHeaderProps) {
   const running = jobStatus === 'running';
+  const { active: dropActive, dropProps } = useFileDrop((files) => onDropFiles?.(files));
   return (
     <div
-      className="shrink-0 border-b border-border/70 bg-panel/35 backdrop-blur-sm md:hidden"
+      className={cn(
+        'shrink-0 border-b border-border/70 bg-panel/35 backdrop-blur-sm transition-shadow md:hidden',
+        dropActive && 'ring-2 ring-inset ring-accent/40',
+      )}
       data-testid="mobile-workspace-header"
+      {...dropProps}
     >
       <div className="flex min-h-11 items-center gap-1.5 px-3">
         <div className="min-w-0 flex-1">

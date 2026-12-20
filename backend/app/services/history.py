@@ -100,8 +100,29 @@ class HistoryStore:
                         ON translations(updated_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_translations_created
                         ON translations(created_at DESC);
+                    CREATE TABLE IF NOT EXISTS batches (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        error TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        settings_json TEXT NOT NULL,
+                        documents_json TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_batches_updated
+                        ON batches(updated_at DESC);
                     """
                 )
+                # Older databases predate the batch relationship columns.
+                columns = {
+                    row["name"]
+                    for row in connection.execute("PRAGMA table_info(translations)").fetchall()
+                }
+                if "batch_id" not in columns:
+                    connection.execute("ALTER TABLE translations ADD COLUMN batch_id TEXT")
+                if "batch_index" not in columns:
+                    connection.execute("ALTER TABLE translations ADD COLUMN batch_index INTEGER")
                 connection.commit()
             finally:
                 connection.close()
@@ -147,6 +168,8 @@ class HistoryStore:
             "page_count": row["page_count"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
+            "batch_id": row["batch_id"] if "batch_id" in keys else None,
+            "batch_index": row["batch_index"] if "batch_index" in keys else None,
         }
         if excerpt:
             item["excerpt_source"] = _excerpt(row["excerpt_source"])
@@ -170,6 +193,8 @@ class HistoryStore:
         provider_model: str | None = None,
         status: str = "running",
         error: str | None = None,
+        batch_id: str | None = None,
+        batch_index: int | None = None,
     ) -> dict[str, Any]:
         now = utc_now()
         source_text = document_text(document.blocks, include_code=True)
@@ -189,8 +214,8 @@ class HistoryStore:
                         id, title, created_at, updated_at, status, error, source_language,
                         target_language, style, provider, model, source_format, default_export,
                         word_count, char_count, page_count, source_text, translated_text,
-                        document_json, settings_json, output_blocks_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        document_json, settings_json, output_blocks_json, batch_id, batch_index
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         record_id,
@@ -214,6 +239,8 @@ class HistoryStore:
                         json.dumps(document.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
                         json.dumps(settings.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
                         json.dumps([b.model_dump(mode="json") for b in output_blocks], ensure_ascii=False, separators=(",", ":")),
+                        batch_id,
+                        batch_index,
                     ),
                 )
                 connection.commit()
@@ -234,7 +261,8 @@ class HistoryStore:
                 rows = connection.execute(
                     "SELECT id, title, status, source_language, target_language, style, provider, "
                     "model, source_format, default_export, word_count, char_count, page_count, "
-                    "created_at, updated_at, substr(source_text, 1, 400) AS excerpt_source, "
+                    "created_at, updated_at, batch_id, batch_index, "
+                    "substr(source_text, 1, 400) AS excerpt_source, "
                     "substr(translated_text, 1, 400) AS excerpt_translated "
                     f"FROM translations{where} ORDER BY updated_at DESC, created_at DESC LIMIT ? OFFSET ?",
                     [*params, limit, offset],
@@ -324,6 +352,159 @@ class HistoryStore:
                 cursor = connection.execute("DELETE FROM translations WHERE id = ?", (record_id,))
                 connection.commit()
                 return cursor.rowcount > 0
+            finally:
+                connection.close()
+
+    # -- batches / queues ----------------------------------------------
+    def create_batch(
+        self,
+        *,
+        batch_id: str,
+        title: str,
+        settings: TranslationSettings,
+        documents: list[dict[str, Any]],
+        status: str = "running",
+        error: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now()
+        with self._lock:
+            connection = self._connect()
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO batches (
+                        id, title, status, error, created_at, updated_at,
+                        settings_json, documents_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        batch_id,
+                        title.strip()[:250] or "Document queue",
+                        status,
+                        error,
+                        now,
+                        now,
+                        json.dumps(settings.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
+                        json.dumps(documents, ensure_ascii=False, separators=(",", ":")),
+                    ),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+        return self.get_batch(batch_id)
+
+    def update_batch(
+        self,
+        batch_id: str,
+        *,
+        status: str | None = None,
+        error: str | None = None,
+        title: str | None = None,
+        documents: list[dict[str, Any]] | None = None,
+        touch: bool = True,
+    ) -> bool:
+        with self._lock:
+            connection = self._connect()
+            try:
+                row = connection.execute("SELECT id FROM batches WHERE id = ?", (batch_id,)).fetchone()
+                if row is None:
+                    return False
+                updates: list[str] = []
+                params: list[Any] = []
+                if status is not None:
+                    updates.append("status = ?")
+                    params.append(status)
+                    updates.append("error = ?")
+                    params.append(error)
+                elif error is not None:
+                    updates.append("error = ?")
+                    params.append(error)
+                if title is not None and title.strip():
+                    updates.append("title = ?")
+                    params.append(title.strip()[:250])
+                if documents is not None:
+                    updates.append("documents_json = ?")
+                    params.append(
+                        json.dumps(documents, ensure_ascii=False, separators=(",", ":"))
+                    )
+                if touch:
+                    updates.append("updated_at = ?")
+                    params.append(utc_now())
+                if not updates:
+                    return True
+                params.append(batch_id)
+                connection.execute(
+                    f"UPDATE batches SET {', '.join(updates)} WHERE id = ?", params
+                )
+                connection.commit()
+                return True
+            finally:
+                connection.close()
+
+    def get_batch(self, batch_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            connection = self._connect()
+            try:
+                row = connection.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+            finally:
+                connection.close()
+        if row is None:
+            return None
+        try:
+            documents = json.loads(row["documents_json"])
+        except Exception:
+            documents = []
+        try:
+            settings = json.loads(row["settings_json"])
+        except Exception:
+            settings = {}
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "status": row["status"],
+            "error": row["error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "settings": settings,
+            "documents": documents if isinstance(documents, list) else [],
+        }
+
+    def mark_interrupted_batches(self) -> int:
+        """Mark queues left running by a crash as cancelled after a restart."""
+        with self._lock:
+            connection = self._connect()
+            try:
+                rows = connection.execute(
+                    "SELECT id, documents_json FROM batches WHERE status = 'running'"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        documents = json.loads(row["documents_json"])
+                    except Exception:
+                        documents = []
+                    if not isinstance(documents, list):
+                        documents = []
+                    for item in documents:
+                        if isinstance(item, dict) and item.get("state") in (
+                            "queued",
+                            "parsing",
+                            "translating",
+                        ):
+                            item["state"] = "cancelled"
+                            item["error"] = "The queue was interrupted by a server restart."
+                    connection.execute(
+                        "UPDATE batches SET status = ?, error = ?, documents_json = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (
+                            "cancelled",
+                            "The queue was interrupted by a server restart. Retry failed documents to continue.",
+                            json.dumps(documents, ensure_ascii=False, separators=(",", ":")),
+                            utc_now(),
+                            row["id"],
+                        ),
+                    )
+                connection.commit()
+                return len(rows)
             finally:
                 connection.close()
 

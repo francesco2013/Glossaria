@@ -3,6 +3,7 @@ import type { ProvidersState } from '../types';
 import type { Theme } from '../lib/storage';
 import { keyOriginMeta } from '../lib/keyOrigin';
 import { cn } from '../lib/utils';
+import { useFileDrop } from '../lib/fileDrop';
 
 interface HeaderProps {
   providers: ProvidersState | null;
@@ -11,6 +12,7 @@ interface HeaderProps {
   onToggleSidebar: () => void;
   onOpenProviders: () => void;
   onNewTranslation: () => void;
+  onDropFiles?: (files: File[]) => void;
 }
 
 export function BrandMark({ className = 'h-9 w-9' }: { className?: string }) {
@@ -34,12 +36,20 @@ export function Header({
   onToggleSidebar,
   onOpenProviders,
   onNewTranslation,
+  onDropFiles,
 }: HeaderProps) {
   const active = providers?.providers.find((provider) => provider.active) || null;
   const configured = active ? active.configured : true;
+  const { active: dropActive, dropProps } = useFileDrop((files) => onDropFiles?.(files));
 
   return (
-    <header className="relative z-30 flex h-14 shrink-0 items-center gap-3 border-b border-border/75 bg-canvas/80 px-3 backdrop-blur-xl md:h-16 md:px-5">
+    <header
+      className={cn(
+        'relative z-30 flex h-14 shrink-0 items-center gap-3 border-b border-border/75 bg-canvas/80 px-3 backdrop-blur-xl transition-shadow md:h-16 md:px-5',
+        dropActive && 'ring-2 ring-inset ring-accent/40',
+      )}
+      {...dropProps}
+    >
       <button
         type="button"
         className="icon-btn lg:hidden"

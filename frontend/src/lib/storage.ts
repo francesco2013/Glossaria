@@ -4,6 +4,7 @@ import { PREF_DEFAULTS } from './api';
 const THEME_KEY = 'glossaria:theme';
 const GLOSSARY_KEY = 'glossaria:glossary';
 const PREFS_KEY = 'glossaria:prefs';
+const ACTIVE_BATCH_KEY = 'glossaria:active-batch';
 
 export type Theme = 'dark' | 'light';
 
@@ -77,6 +78,30 @@ export function loadPrefs(languages: Array<{ code: string }> | null): Prefs {
 export function savePrefs(prefs: Prefs): void {
   try {
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadActiveBatchId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_BATCH_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveBatchId(batchId: string): void {
+  try {
+    localStorage.setItem(ACTIVE_BATCH_KEY, batchId);
+  } catch {
+    // ignore quota / storage errors
+  }
+}
+
+export function clearActiveBatchId(): void {
+  try {
+    localStorage.removeItem(ACTIVE_BATCH_KEY);
   } catch {
     // ignore
   }

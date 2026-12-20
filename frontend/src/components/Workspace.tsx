@@ -2,13 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   BookMarked,
   Camera,
   CheckCircle2,
   CircleSlash,
   ClipboardPaste,
+  FileText,
   FilePlus2,
   KeyRound,
+  Layers,
   Languages,
   Loader2,
   RotateCcw,
@@ -17,8 +20,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  BatchSummary,
   Block,
   Catalog,
+  HistoryRecord,
   JobStatus,
   OutputBlock,
   ParsedDocument,
@@ -37,6 +42,7 @@ import {
 import { BlockView } from './BlockView';
 import { ExportMenu } from './ExportMenu';
 import { MobileWorkspaceHeader } from './MobileWorkspaceHeader';
+import { BatchQueuePanel } from './QueuePanels';
 import { CopyButton, FormatBadge, Select, Spinner } from './ui';
 
 export interface JobProgress {
@@ -74,6 +80,23 @@ interface WorkspaceProps {
   onPickFile: () => void;
   onOpenCamera: () => void;
   onOpenPaste: () => void;
+  onDropFiles?: (files: File[]) => void;
+}
+
+export interface BatchWorkspaceProps {
+  batch: BatchSummary;
+  results: Record<string, HistoryRecord>;
+  viewItemId: string | null;
+  onSelectItem: (itemId: string | null) => void;
+  onCancelBatch: () => void;
+  onCancelItem: (itemId: string) => void;
+  onRetryItem: (itemId: string) => void;
+  onRetryFailed: () => void;
+  cancelling: boolean;
+  retrying: boolean;
+  onNewTranslation: () => void;
+  catalog: Catalog;
+  providers: ProvidersState | null;
 }
 
 function countTargetWords(blocks: OutputBlock[]): number {
@@ -181,7 +204,7 @@ function TargetPlaceholder({
   );
 }
 
-export function Workspace({
+function SingleDocumentWorkspace({
   doc,
   catalog,
   prefs,
@@ -209,6 +232,7 @@ export function Workspace({
   onPickFile,
   onOpenCamera,
   onOpenPaste,
+  onDropFiles,
 }: WorkspaceProps) {
   const [hovered, setHovered] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<'source' | 'target'>('source');
@@ -409,6 +433,7 @@ export function Workspace({
           setMobileSettingsOpen(false);
           onRetryAll();
         }}
+        onDropFiles={onDropFiles}
       />
 
       {/* Toolbar */}
@@ -923,6 +948,490 @@ export function Workspace({
             )}
           </div>
         </section>
+      </div>
+    </div>
+  );
+}
+
+export type WorkspaceComponentProps = WorkspaceProps | BatchWorkspaceProps;
+
+export function Workspace(props: WorkspaceComponentProps) {
+  if ('batch' in props && props.batch) {
+    return <BatchWorkspace {...props} />;
+  }
+  return <SingleDocumentWorkspace {...(props as WorkspaceProps)} />;
+}
+
+const batchNoop = () => undefined;
+
+function BatchWaiting({
+  item,
+  running,
+}: {
+  item: BatchSummary['documents'][number] | null;
+  running: boolean;
+}) {
+  return (
+    <div className="flex min-h-[220px] items-center justify-center px-4 py-10" data-testid="batch-waiting">
+      <div className="mx-auto max-w-sm text-center">
+        {running || item?.state === 'translating' || item?.state === 'parsing' ? (
+          <Loader2 className="mx-auto h-6 w-6 animate-spin text-accent" />
+        ) : item?.state === 'failed' ? (
+          <AlertTriangle className="mx-auto h-6 w-6 text-danger" />
+        ) : (
+          <FileText className="mx-auto h-6 w-6 text-faint" />
+        )}
+        <p className="mt-3 text-[12.5px] font-medium text-ink">
+          {item
+            ? item.state === 'failed'
+              ? 'This document could not be completed'
+              : running
+                ? 'Waiting for this document to finish…'
+                : 'No translated result is available for this document'
+            : running
+              ? 'Completed documents will appear here as the queue progresses…'
+              : 'No completed documents yet'}
+        </p>
+        {item?.error ? (
+          <p className="mt-1.5 break-words text-[11.5px] leading-relaxed text-muted">{item.error}</p>
+        ) : (
+          <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
+            {running
+              ? 'You can keep working with finished documents while the rest of the queue continues.'
+              : 'Retry failed documents from the queue above to try again.'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BatchWorkspace({
+  batch,
+  results,
+  viewItemId,
+  onSelectItem,
+  onCancelBatch,
+  onCancelItem,
+  onRetryItem,
+  onRetryFailed,
+  cancelling,
+  retrying,
+  onNewTranslation,
+  catalog,
+  providers,
+}: BatchWorkspaceProps) {
+  const languages = catalog.languages;
+  const running = batch.status === 'running';
+  const targetCode = batch.target_language;
+  const targetLanguageLabel = languageName(targetCode, languages);
+  const targetDir = isRtlLanguage(targetCode) ? 'rtl' : 'auto';
+  const activeProvider = providers?.providers.find((provider) => provider.active) || null;
+
+  const viewableItems = batch.documents.filter(
+    (item) =>
+      Boolean(item.history_id) && (item.state === 'completed' || item.state === 'failed'),
+  );
+  const selectedItem = viewItemId
+    ? batch.documents.find((item) => item.item_id === viewItemId) || null
+    : null;
+  const selectedResult = selectedItem ? results[selectedItem.item_id] : undefined;
+  const combinedItems = batch.documents.filter(
+    (item) =>
+      results[item.item_id] &&
+      (item.state === 'completed' || item.state === 'failed'),
+  );
+  const firstResultItem = batch.documents.find((item) => results[item.item_id]) || null;
+  const firstResult = firstResultItem ? results[firstResultItem.item_id] : null;
+  const combinedPlain = combinedItems
+    .map((item) => {
+      const record = results[item.item_id];
+      const heading = record.title || item.title || item.filename || `Document ${item.position}`;
+      return `${heading}\n\n${blocksToPlainText(record.output_blocks)}`;
+    })
+    .join('\n\n');
+  const exportDocuments = batch.documents
+    .filter(
+      (item) =>
+        Boolean(item.history_id) &&
+        (item.state === 'completed' || item.state === 'failed' || item.state === 'cancelled'),
+    )
+    .map((item) => ({
+      itemId: item.item_id,
+      jobId: item.history_id || null,
+      title: item.title || item.filename || `Document ${item.position}`,
+      state: item.state,
+    }));
+  const showSingle = Boolean(selectedItem);
+  const exportDisabled = running || !firstResult;
+  const exportDisabledReason = running
+    ? 'Wait for the queue to finish before exporting.'
+    : 'No completed documents to export yet.';
+
+  function scrollToDocument(itemId: string) {
+    const element = document.getElementById(`batch-doc-${itemId}`);
+    element?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="batch-workspace">
+      <div className="shrink-0 border-b border-border/70 bg-panel/35 px-3 py-2.5 backdrop-blur-sm md:px-5 md:py-3">
+        <div className="flex flex-wrap items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] leading-none text-faint">
+              <span className="chip font-mono text-[9px] uppercase tracking-[0.08em] text-accent">
+                Queue
+              </span>
+              <span>
+                {batch.total_documents} document{batch.total_documents === 1 ? '' : 's'}
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2.5 w-px bg-border" aria-hidden="true" />
+                {targetLanguageLabel}
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2.5 w-px bg-border" aria-hidden="true" />
+                <span className="truncate">
+                  {activeProvider?.name || batch.provider}
+                  {batch.model ? ` · ${batch.model}` : ''}
+                </span>
+              </span>
+            </div>
+            <h1
+              className="mt-2 truncate font-display text-[22px] font-medium leading-tight tracking-[-0.018em] text-ink md:text-[26px]"
+              title={batch.title}
+            >
+              {batch.title}
+            </h1>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm min-h-11 md:min-h-0"
+              onClick={onNewTranslation}
+              title="Start a new translation"
+              aria-label="New translation"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              New
+            </button>
+            <ExportMenu
+              document={selectedResult?.document || firstResult?.document || null}
+              outputBlocks={selectedResult?.output_blocks || firstResult?.output_blocks || []}
+              jobId={selectedItem?.history_id || firstResultItem?.history_id || null}
+              title={selectedResult?.title || selectedItem?.title || batch.title}
+              targetLanguage={batch.target_language}
+              formats={catalog.exportFormats}
+              defaultFormatId={
+                showSingle && selectedResult
+                  ? selectedResult.document.default_export || 'md'
+                  : 'md'
+              }
+              disabled={exportDisabled}
+              disabledReason={exportDisabledReason}
+              batch={{
+                id: batch.batch_id,
+                title: batch.title,
+                targetLanguage: batch.target_language,
+                documents: exportDocuments,
+              }}
+              defaultScope={showSingle ? 'document' : 'batch'}
+              selectedItemId={showSingle ? selectedItem?.item_id || null : null}
+            />
+          </div>
+        </div>
+      </div>
+
+      <BatchQueuePanel
+        batch={batch}
+        viewItemId={showSingle ? selectedItem?.item_id || null : null}
+        onSelectItem={onSelectItem}
+        onCancelBatch={onCancelBatch}
+        onCancelItem={onCancelItem}
+        onRetryItem={onRetryItem}
+        onRetryFailed={onRetryFailed}
+        cancelling={cancelling}
+        retrying={retrying}
+      />
+
+      <div className="shrink-0 border-b border-border/60 bg-panel/20 px-3 py-2 md:px-5">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Result view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!showSingle}
+            onClick={() => onSelectItem(null)}
+            className={cn(
+              'inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-medium transition-colors',
+              !showSingle
+                ? 'border-accent/45 bg-accent/10 text-accent'
+                : 'border-border/70 bg-panel/50 text-muted hover:border-accent/35 hover:text-ink',
+            )}
+            data-testid="batch-view-combined"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            All documents
+            <span className="font-mono text-[9px] text-faint">{combinedItems.length}</span>
+          </button>
+          {viewableItems.map((item) => (
+            <button
+              key={item.item_id}
+              type="button"
+              role="tab"
+              aria-selected={showSingle && selectedItem?.item_id === item.item_id}
+              onClick={() => onSelectItem(item.item_id)}
+              className={cn(
+                'inline-flex min-h-9 max-w-[220px] items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-medium transition-colors',
+                showSingle && selectedItem?.item_id === item.item_id
+                  ? 'border-accent/45 bg-accent/10 text-accent'
+                  : 'border-border/70 bg-panel/50 text-muted hover:border-accent/35 hover:text-ink',
+              )}
+              data-testid="batch-view-document"
+              title={item.title || item.filename || `Document ${item.position}`}
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {item.position}. {item.title || item.filename || 'Document'}
+              </span>
+            </button>
+          ))}
+        </div>
+        {!showSingle && combinedItems.length > 1 ? (
+          <nav
+            className="mt-2 flex flex-wrap items-center gap-1.5"
+            aria-label="Jump to document"
+            data-testid="batch-jump-navigation"
+          >
+            <span className="mr-0.5 text-[9px] font-semibold uppercase tracking-[0.16em] text-faint">
+              Jump
+            </span>
+            {combinedItems.map((item) => (
+              <button
+                key={item.item_id}
+                type="button"
+                className="chip border-border/70 bg-panel/55 text-[10px] text-muted transition-colors hover:border-accent/40 hover:text-ink"
+                onClick={() => scrollToDocument(item.item_id)}
+              >
+                {item.position}. {item.title || item.filename || 'Document'}
+              </button>
+            ))}
+            <CopyButton
+              text={combinedPlain}
+              label="Copy all"
+              successMessage="All translated documents copied"
+              className="btn btn-secondary btn-xs"
+              iconClassName="h-3 w-3"
+            />
+          </nav>
+        ) : null}
+        {!showSingle && combinedItems.length <= 1 && combinedItems.length > 0 ? (
+          <div className="mt-2 flex items-center">
+            <CopyButton
+              text={combinedPlain}
+              label="Copy all"
+              successMessage="All translated documents copied"
+              className="btn btn-secondary btn-xs"
+              iconClassName="h-3 w-3"
+            />
+          </div>
+        ) : null}
+      </div>
+
+      <div
+        className="pane-scroll min-h-0 flex-1 overflow-y-auto px-2 py-4 md:px-5 md:py-5"
+        data-testid="batch-result-pane"
+      >
+        {showSingle ? (
+          selectedResult && selectedItem ? (
+            <div
+              className="mx-auto flex w-full max-w-[1120px] flex-col gap-3"
+              data-testid="batch-single-document"
+              data-document-id={selectedItem.item_id}
+            >
+              <div className="rounded-xl border border-border/70 bg-panel/40 px-4 py-3">
+                <p className="section-label">Document {selectedItem.position}</p>
+                <h2 className="mt-1 break-words font-display text-[22px] font-medium leading-tight tracking-[-0.01em] text-ink">
+                  {selectedResult.title || selectedItem.title || selectedItem.filename}
+                </h2>
+                <p className="mt-1 text-[11px] text-faint">
+                  {selectedResult.document.metadata.format_label} ·{' '}
+                  {formatNumber(selectedResult.document.metadata.word_count)} words ·{' '}
+                  {targetLanguageLabel}
+                  {selectedItem.filename ? ` · ${selectedItem.filename}` : ''}
+                </p>
+                {selectedItem.state === 'failed' && selectedItem.error ? (
+                  <div className="mt-2 flex items-start gap-2 rounded-lg border border-danger/20 bg-danger/[0.055] px-3 py-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+                    <p className="break-words text-[11px] leading-relaxed text-danger/90">
+                      {selectedItem.error}
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <section
+                  className="order-2 min-w-0 rounded-xl border border-border/70 bg-panel/[0.16] md:order-none"
+                  aria-label="Original document"
+                >
+                  <div className="flex h-11 items-center gap-2 border-b border-border/55 bg-panel/25 px-4">
+                    <span className="section-label">Original</span>
+                    <span className="truncate text-[11px] text-muted">
+                      {selectedResult.document.metadata.format_label}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-0.5 px-1 py-3 md:px-2">
+                    {selectedResult.document.blocks.map((block, index) => (
+                      <BlockView
+                        key={`batch-source-${selectedItem.item_id}-${block.id}-${index}`}
+                        index={index}
+                        side="source"
+                        block={block}
+                        marker=""
+                        isHovered={false}
+                        isActive={false}
+                        editable={false}
+                        canRetry={false}
+                        targetDir="auto"
+                        onHover={batchNoop}
+                        onEditText={batchNoop}
+                        onEditRows={batchNoop}
+                        onRetryBlock={batchNoop}
+                      />
+                    ))}
+                  </div>
+                </section>
+                <section
+                  className="order-1 min-w-0 rounded-xl border border-border/70 bg-panel/[0.28] md:order-none"
+                  aria-label="Translated document"
+                >
+                  <div className="flex h-11 items-center justify-between gap-2 border-b border-border/55 bg-panel/25 px-4">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="section-label">Translation</span>
+                      <span className="truncate text-[11px] text-muted">{targetLanguageLabel}</span>
+                    </div>
+                    <CopyButton
+                      text={blocksToPlainText(selectedResult.output_blocks)}
+                      label="Copy document"
+                      successMessage="Translation copied to clipboard"
+                      iconClassName="h-3.5 w-3.5"
+                    />
+                  </div>
+                  <div
+                    className="flex flex-col gap-0.5 px-1 py-3 md:px-2"
+                    dir={targetDir === 'auto' ? undefined : targetDir}
+                  >
+                    {selectedResult.output_blocks.map((block, index) => (
+                      <BlockView
+                        key={`batch-target-${selectedItem.item_id}-${block.id}-${index}`}
+                        index={index}
+                        side="target"
+                        block={block}
+                        marker={computeListMarkers(selectedResult.output_blocks)[index] || ''}
+                        isHovered={false}
+                        isActive={false}
+                        editable={false}
+                        canRetry={false}
+                        targetDir={targetDir}
+                        onHover={batchNoop}
+                        onEditText={batchNoop}
+                        onEditRows={batchNoop}
+                        onRetryBlock={batchNoop}
+                      />
+                    ))}
+                  </div>
+                </section>
+              </div>
+            </div>
+          ) : (
+            <BatchWaiting item={selectedItem} running={running} />
+          )
+        ) : combinedItems.length === 0 ? (
+          <BatchWaiting item={null} running={running} />
+        ) : (
+          <div
+            className="mx-auto flex w-full max-w-[860px] flex-col gap-7"
+            data-testid="batch-combined-result"
+          >
+            {combinedItems.map((item) => {
+              const record = results[item.item_id];
+              const targetMarkers = computeListMarkers(record.output_blocks);
+              const heading =
+                record.title || item.title || item.filename || `Document ${item.position}`;
+              return (
+                <section
+                  key={item.item_id}
+                  id={`batch-doc-${item.item_id}`}
+                  className="scroll-mt-4"
+                  data-testid="batch-document-section"
+                  data-document-id={item.item_id}
+                >
+                  <header className="mb-3 flex flex-wrap items-start justify-between gap-2 border-b border-border/70 pb-2">
+                    <div className="min-w-0">
+                      <p className="section-label">
+                        Document {item.position} of {batch.total_documents}
+                      </p>
+                      <h2 className="mt-1 break-words font-display text-[22px] font-medium leading-tight tracking-[-0.01em] text-ink">
+                        {heading}
+                      </h2>
+                      <p className="mt-1 text-[10.5px] text-faint">
+                        {record.document.metadata.format_label} ·{' '}
+                        {formatNumber(record.document.metadata.word_count)} words
+                        {item.state === 'failed' ? ' · failed' : ''}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => onSelectItem(item.item_id)}
+                      >
+                        Inspect
+                      </button>
+                      <CopyButton
+                        text={blocksToPlainText(record.output_blocks)}
+                        label="Copy document"
+                        successMessage="Document copied to clipboard"
+                        className="btn btn-secondary btn-xs"
+                        iconClassName="h-3 w-3"
+                      />
+                    </div>
+                  </header>
+                  {item.state === 'failed' && item.error ? (
+                    <div className="mb-2 flex items-start gap-2 rounded-lg border border-danger/20 bg-danger/[0.055] px-3 py-2">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
+                      <p className="break-words text-[11px] leading-relaxed text-danger/90">
+                        {item.error}
+                      </p>
+                    </div>
+                  ) : null}
+                  <div
+                    className="flex flex-col gap-0.5"
+                    dir={targetDir === 'auto' ? undefined : targetDir}
+                  >
+                    {record.output_blocks.map((block, index) => (
+                      <BlockView
+                        key={`batch-combined-${item.item_id}-${block.id}-${index}`}
+                        index={index}
+                        side="target"
+                        block={block}
+                        marker={targetMarkers[index] || ''}
+                        isHovered={false}
+                        isActive={false}
+                        editable={false}
+                        canRetry={false}
+                        targetDir={targetDir}
+                        onHover={batchNoop}
+                        onEditText={batchNoop}
+                        onEditRows={batchNoop}
+                        onRetryBlock={batchNoop}
+                      />
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

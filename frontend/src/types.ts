@@ -152,6 +152,57 @@ export interface SetupState {
 
 export type JobStatus = 'idle' | 'running' | 'completed' | 'partial' | 'cancelled' | 'error';
 
+export type DocumentState =
+  | 'queued'
+  | 'parsing'
+  | 'translating'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface BatchItemSummary {
+  item_id: string;
+  index: number;
+  position: number;
+  filename?: string | null;
+  title?: string | null;
+  format?: string | null;
+  size: number;
+  state: DocumentState;
+  error?: string | null;
+  job_id?: string | null;
+  history_id?: string | null;
+  translated_blocks: number;
+  total_translatable_blocks: number;
+  total_blocks: number;
+  chunk_count: number;
+  progress: number;
+}
+
+export interface BatchSummary {
+  batch_id: string;
+  id: string;
+  title: string;
+  status: JobStatus;
+  error?: string | null;
+  run_id: number;
+  documents: BatchItemSummary[];
+  total_documents: number;
+  current_index: number;
+  current_item_id?: string | null;
+  completed_documents: number;
+  failed_documents: number;
+  cancelled_documents: number;
+  pending_documents: number;
+  translated_blocks: number;
+  total_translatable_blocks: number;
+  provider: string;
+  model?: string | null;
+  target_language: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface JobSummary {
   job_id: string;
   id: string;
@@ -166,6 +217,8 @@ export interface JobSummary {
   provider: string;
   model?: string | null;
   target_language: string;
+  batch_id?: string | null;
+  batch_index?: number | null;
 }
 
 export interface HistoryItem {
@@ -186,6 +239,8 @@ export interface HistoryItem {
   updated_at: string;
   excerpt_source: string;
   excerpt_translated: string;
+  batch_id?: string | null;
+  batch_index?: number | null;
 }
 
 export interface HistoryRecord extends HistoryItem {

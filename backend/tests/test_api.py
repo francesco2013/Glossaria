@@ -662,3 +662,321 @@ def test_export_endpoint_unicode_filename_and_unsupported_format(api_client: Tes
     unsupported = api_client.post("/api/export", json=payload)
     assert unsupported.status_code == 422
     assert "Unsupported export format" in unsupported.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# Multi-document queues (batches)
+# ---------------------------------------------------------------------------
+
+
+def batch_files(*entries: tuple[str, bytes]) -> list[tuple[str, tuple[str, bytes, str]]]:
+    return [("files", (name, content, "application/octet-stream")) for name, content in entries]
+
+
+def create_batch(
+    client: TestClient,
+    entries: list[tuple[str, bytes]],
+    **overrides,
+) -> str:
+    response = client.post(
+        "/api/batches",
+        files=batch_files(*entries),
+        data={
+            "settings": json.dumps(job_settings(**overrides)),
+            "title": "Test queue",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "running"
+    assert body["total_documents"] == len(entries)
+    return body["batch_id"]
+
+
+def read_batch_events(client: TestClient, batch_id: str) -> list[dict]:
+    events: list[dict] = []
+    with client.stream("GET", f"/api/batches/{batch_id}/events?after=0") as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if not line.startswith("data:"):
+                continue
+            event = json.loads(line[5:].strip())
+            events.append(event)
+            if event.get("type") == "done":
+                break
+    assert events and events[-1]["type"] == "done"
+    return events
+
+
+def wait_for_batch_state(client: TestClient, batch_id: str, predicate, timeout: float = 3.0) -> dict:
+    import time
+
+    deadline = time.monotonic() + timeout
+    body: dict = {}
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/batches/{batch_id}")
+        assert response.status_code == 200
+        body = response.json()
+        if predicate(body):
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"batch condition not met: {body}")
+
+
+def test_batch_queue_streams_in_order_persists_history_and_exports_combined(
+    api_client: TestClient, mock_provider: MockProvider
+):
+    entries = [
+        ("first.md", b"# First Title\n\nAlpha body for the first document."),
+        ("second.txt", b"Beta body for the second document."),
+    ]
+    batch_id = create_batch(api_client, entries)
+    events = read_batch_events(api_client, batch_id)
+    types = [event["type"] for event in events]
+    assert types[0] == "batch"
+    assert "item" in types
+    done = events[-1]
+    assert done["status"] == "completed"
+    assert done["summary"]["completed_documents"] == 2
+    assert [item["state"] for item in done["summary"]["documents"]] == [
+        "completed",
+        "completed",
+    ]
+    assert [item["index"] for item in done["summary"]["documents"]] == [0, 1]
+    assert [item["position"] for item in done["summary"]["documents"]] == [1, 2]
+    # The first document finished before the second one started translating.
+    item_events = [event for event in events if event["type"] == "item"]
+    first_completed_at = next(
+        index
+        for index, event in enumerate(item_events)
+        if event["item"]["index"] == 0 and event["item"]["state"] == "completed"
+    )
+    second_parsing_at = next(
+        index
+        for index, event in enumerate(item_events)
+        if event["item"]["index"] == 1 and event["item"]["state"] == "parsing"
+    )
+    assert first_completed_at < second_parsing_at
+
+    batch = api_client.get(f"/api/batches/{batch_id}").json()
+    assert batch["status"] == "completed"
+    assert batch["total_documents"] == 2
+    assert batch["completed_documents"] == 2
+    assert batch["failed_documents"] == 0
+    documents = batch["documents"]
+    first_history = api_client.get(f"/api/history/{documents[0]['history_id']}").json()
+    second_history = api_client.get(f"/api/history/{documents[1]['history_id']}").json()
+    assert first_history["batch_id"] == batch_id and first_history["batch_index"] == 0
+    assert second_history["batch_id"] == batch_id and second_history["batch_index"] == 1
+    assert first_history["status"] == "completed"
+    assert second_history["status"] == "completed"
+    assert first_history["output_blocks"][0]["text"] == "FR: First Title"
+
+    # Individual document export still works through its history id.
+    individual = api_client.post(
+        "/api/export",
+        json={"format": "md", "job_id": documents[0]["history_id"]},
+    )
+    assert individual.status_code == 200
+    assert "FR: First Title" in individual.text
+    assert "Beta body" not in individual.text
+
+    # Combined export includes every completed document in queue order.
+    combined = api_client.post(
+        "/api/export", json={"format": "md", "batch_id": batch_id}
+    )
+    assert combined.status_code == 200
+    assert combined.headers["content-type"].startswith("text/markdown")
+    text = combined.text
+    assert "FR: First Title" in text
+    assert "FR: Beta body for the second document." in text
+    assert text.index("FR: First Title") < text.index("FR: Beta body")
+    combined_docx = api_client.post(
+        "/api/export", json={"format": "docx", "batch_id": batch_id}
+    )
+    assert combined_docx.status_code == 200
+    assert combined_docx.content[:2] == b"PK"
+
+
+def test_batch_partial_failure_continues_and_retry_completes_failed_document(
+    api_client: TestClient, mock_provider: MockProvider
+):
+    long_good = ("Opening paragraph " + ("ordinary words " * 60)).encode()
+    long_bad = ("POISON_PILL paragraph " + ("ordinary words " * 60)).encode()
+    long_good_two = ("Closing paragraph " + ("ordinary words " * 60)).encode()
+    batch_id = create_batch(
+        api_client,
+        [("a.md", long_good), ("b.md", long_bad), ("c.md", long_good_two)],
+        chunk_chars=400,
+    )
+    events = read_batch_events(api_client, batch_id)
+    done = events[-1]
+    assert done["status"] == "partial"
+    summary = done["summary"]
+    assert summary["completed_documents"] == 2
+    assert summary["failed_documents"] == 1
+    failed = next(item for item in summary["documents"] if item["state"] == "failed")
+    assert failed["error"]
+    assert failed["index"] == 1
+    batch = api_client.get(f"/api/batches/{batch_id}").json()
+    assert batch["status"] == "partial"
+    failed_history = api_client.get(f"/api/history/{failed['history_id']}").json()
+    assert failed_history["status"] == "partial"
+    assert failed_history["batch_id"] == batch_id
+
+    # Retry only the failed document once the provider behaves again.
+    mock_provider.fail_poison = False
+    retried = api_client.post(f"/api/batches/{batch_id}/retry", json={})
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "running"
+    assert retried.json()["run_id"] == 2
+    retry_events = read_batch_events(api_client, batch_id)
+    assert retry_events[-1]["status"] == "completed"
+    batch = api_client.get(f"/api/batches/{batch_id}").json()
+    assert batch["status"] == "completed"
+    assert batch["completed_documents"] == 3
+    assert [item["state"] for item in batch["documents"]] == [
+        "completed",
+        "completed",
+        "completed",
+    ]
+    retried_history = api_client.get(f"/api/history/{failed['history_id']}").json()
+    assert retried_history["status"] == "completed"
+    assert retried_history["batch_id"] == batch_id
+    # A retry with nothing failed is a clear validation error.
+    nothing = api_client.post(f"/api/batches/{batch_id}/retry", json={})
+    assert nothing.status_code == 400
+    assert "no failed documents" in nothing.json()["detail"]
+
+
+def test_batch_parse_failure_continues_and_reports_error(
+    api_client: TestClient, mock_provider: MockProvider
+):
+    batch_id = create_batch(
+        api_client,
+        [
+            ("broken.pdf", b"this is not a real pdf"),
+            ("good.md", b"# Good\n\nStill translated after a broken neighbour."),
+        ],
+    )
+    events = read_batch_events(api_client, batch_id)
+    done = events[-1]
+    assert done["status"] == "partial"
+    documents = done["summary"]["documents"]
+    assert documents[0]["state"] == "failed"
+    assert "PDF" in (documents[0]["error"] or "")
+    assert documents[0]["history_id"] is None
+    assert documents[1]["state"] == "completed"
+    batch = api_client.get(f"/api/batches/{batch_id}").json()
+    assert batch["failed_documents"] == 1
+    # The combined export keeps the successfully processed document.
+    combined = api_client.post("/api/export", json={"format": "md", "batch_id": batch_id})
+    assert combined.status_code == 200
+    assert "FR: Good" in combined.text
+
+    # Retrying the broken document fails again without breaking the queue.
+    retried = api_client.post(f"/api/batches/{batch_id}/retry", json={})
+    assert retried.status_code == 200
+    retry_events = read_batch_events(api_client, batch_id)
+    assert retry_events[-1]["status"] == "partial"
+    still_failed = next(
+        item for item in retry_events[-1]["summary"]["documents"] if item["index"] == 0
+    )
+    assert still_failed["state"] == "failed"
+
+
+def test_batch_cancel_item_and_queue_endpoints(api_client: TestClient, monkeypatch):
+    import asyncio
+    import time
+
+    slow = {"on": True}
+
+    async def fake_chat(effective, messages, **kwargs):
+        if slow["on"]:
+            await asyncio.sleep(2.0)
+        user = json.loads(messages[-1]["content"])
+        translations = []
+        for unit in user["units"]:
+            if "rows" in unit:
+                translations.append(
+                    {
+                        "id": unit["id"],
+                        "rows": [["FR:" + cell if cell else "" for cell in row] for row in unit["rows"]],
+                    }
+                )
+            else:
+                translations.append({"id": unit["id"], "text": "FR: " + unit["text"]})
+        return json.dumps({"translations": translations})
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    batch_id = create_batch(
+        api_client,
+        [
+            ("a.md", b"Alpha paragraph."),
+            ("b.md", b"Beta paragraph."),
+            ("c.md", b"Gamma paragraph."),
+        ],
+    )
+    batch = wait_for_batch_state(
+        api_client,
+        batch_id,
+        lambda body: body["documents"][0]["state"] == "translating",
+    )
+    first_item = batch["documents"][0]["item_id"]
+    third_item = batch["documents"][2]["item_id"]
+
+    # Cancel a queued document on its own.
+    cancelled_third = api_client.post(
+        f"/api/batches/{batch_id}/documents/{third_item}/cancel"
+    )
+    assert cancelled_third.status_code == 200
+    body = cancelled_third.json()
+    assert body["documents"][2]["state"] == "cancelled"
+    assert body["documents"][0]["state"] == "translating"
+
+    # Cancel the active document; the queue continues with the next one.
+    cancelled_first = api_client.post(
+        f"/api/batches/{batch_id}/documents/{first_item}/cancel"
+    )
+    assert cancelled_first.status_code == 200
+    cancelled = wait_for_batch_state(
+        api_client,
+        batch_id,
+        lambda summary: summary["documents"][0]["state"] == "cancelled"
+        and summary["documents"][1]["state"] == "translating",
+    )
+    assert cancelled["documents"][0]["state"] == "cancelled"
+
+    # Cancel the rest of the queue.
+    rest = api_client.post(f"/api/batches/{batch_id}/cancel")
+    assert rest.status_code == 200
+    body = rest.json()
+    assert body["status"] == "cancelled"
+    assert all(item["state"] == "cancelled" for item in body["documents"])
+
+    # Retry all cancelled documents with a responsive provider.
+    slow["on"] = False
+    retried = api_client.post(f"/api/batches/{batch_id}/retry", json={})
+    assert retried.status_code == 200
+    events = read_batch_events(api_client, batch_id)
+    assert events[-1]["status"] == "completed"
+    final = api_client.get(f"/api/batches/{batch_id}").json()
+    assert final["completed_documents"] == 3
+
+    # Unknown ids and cancelling a completed document return clear errors.
+    assert api_client.get("/api/batches/nope").status_code == 404
+    assert api_client.get("/api/batches/nope/events").status_code == 404
+    assert api_client.post("/api/batches/nope/cancel").status_code == 404
+    assert api_client.post(f"/api/batches/{batch_id}/retry", json={}).status_code == 400
+    assert (
+        api_client.post(
+            f"/api/batches/{batch_id}/documents/{first_item}/cancel"
+        ).status_code
+        == 409
+    )
+    assert (
+        api_client.post(
+            f"/api/batches/{batch_id}/documents/does-not-exist/cancel"
+        ).status_code
+        == 404
+    )

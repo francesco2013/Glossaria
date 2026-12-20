@@ -11,6 +11,7 @@ _telemetry.disable_onnxruntime_telemetry()
 
 import asyncio
 import inspect
+import json
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from app.exporters import ExporterError, available_exporters, export_document
 from app.formats import DEFAULT_EXPORT, EXPORT_FORMATS, INPUT_FORMATS
 from app.languages import LANGUAGES, STYLES
 from app.models import (
+    BatchRetryRequest,
     CreateJobRequest,
     ExportRequest,
     HistoryUpdate,
@@ -38,10 +40,19 @@ from app.models import (
     ProviderTestRequest,
     ProviderUpdate,
     RetryRequest,
+    TranslationSettings,
 )
 from app.parsers import ParserError, UnsupportedFormatError, parse_bytes, parse_pasted_text, registered_formats
 from app.services.history import HistoryStore
-from app.services.jobs import JobConflictError, JobError, JobManager, JobNotFoundError
+from app.services.jobs import (
+    BatchConflictError,
+    BatchManager,
+    BatchNotFoundError,
+    JobConflictError,
+    JobError,
+    JobManager,
+    JobNotFoundError,
+)
 from app.services.sources import SourceStore
 from app.translators.providers import (
     PRESETS,
@@ -84,6 +95,7 @@ def create_app(
     providers = provider_store or ProviderStore(get_config_path())
     sources = SourceStore(Path(history.path).resolve().parent / "sources")
     manager = JobManager(history, providers, sources)
+    batches = BatchManager(history, providers, sources, manager)
 
     def _setup_state() -> dict[str, Any]:
         """First-run guide state plus the exact local paths used for storage."""
@@ -104,6 +116,15 @@ def create_app(
                 logger.info("Marked %s interrupted translation(s) from a previous run as cancelled.", interrupted)
         except Exception:
             logger.exception("Could not mark interrupted translations")
+        try:
+            interrupted_batches = history.mark_interrupted_batches()
+            if interrupted_batches:
+                logger.info(
+                    "Marked %s interrupted document queue(s) from a previous run as cancelled.",
+                    interrupted_batches,
+                )
+        except Exception:
+            logger.exception("Could not mark interrupted document queues")
         try:
             removed = sources.cleanup_staging()
             if removed:
@@ -139,6 +160,7 @@ def create_app(
     application.state.history = history
     application.state.providers = providers
     application.state.manager = manager
+    application.state.batches = batches
     application.state.sources = sources
 
     application.add_middleware(
@@ -428,6 +450,160 @@ def create_app(
         )
 
     # ------------------------------------------------------------------
+    # Document queues (multi-document batches)
+    # ------------------------------------------------------------------
+    @application.post("/api/batches")
+    async def create_batch(
+        files: list[UploadFile] = File(...),
+        settings: str = Form(...),
+        title: str | None = Form(default=None),
+    ) -> dict[str, Any]:
+        if not files:
+            raise HTTPException(status_code=400, detail="Select at least one document.")
+        if len(files) > 50:
+            raise HTTPException(
+                status_code=400,
+                detail="A queue can contain at most 50 documents.",
+            )
+        try:
+            parsed_settings = TranslationSettings.model_validate_json(settings)
+        except Exception as exc:  # noqa: BLE001 - safe, never echo raw values
+            raise HTTPException(
+                status_code=400,
+                detail="The translation settings are invalid. Choose your languages again.",
+            ) from exc
+        uploads: list[tuple[str, bytes]] = []
+        try:
+            for upload in files:
+                filename = _sanitize_upload_name(upload.filename) or "upload"
+                data = await _read_upload(upload)
+                await upload.close()
+                if not data:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"'{filename}' is empty. Remove it and try again.",
+                    )
+                uploads.append((filename, data))
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Unexpected failure while reading queue uploads")
+            raise HTTPException(
+                status_code=500,
+                detail="The selected documents could not be read.",
+            ) from exc
+        try:
+            batch = batches.create_batch(uploads, parsed_settings, title)
+        except JobError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        except ProviderError as exc:
+            raise HTTPException(status_code=400, detail=exc.message) from exc
+        return batch.summary()
+
+    @application.get("/api/batches/{batch_id}")
+    async def get_batch(batch_id: str) -> dict[str, Any]:
+        batch = batches.get_batch(batch_id)
+        if batch is None:
+            raise HTTPException(status_code=404, detail="Document queue not found.")
+        return batch.summary()
+
+    @application.post("/api/batches/{batch_id}/cancel")
+    async def cancel_batch(batch_id: str) -> dict[str, Any]:
+        try:
+            await batches.cancel_batch(batch_id)
+        except BatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        batch = await batches.wait(batch_id, timeout=4.0)
+        return batch.summary() if batch is not None else {"batch_id": batch_id, "status": "cancelled"}
+
+    @application.post("/api/batches/{batch_id}/documents/{item_id}/cancel")
+    async def cancel_batch_item(batch_id: str, item_id: str) -> dict[str, Any]:
+        try:
+            await batches.cancel_item(batch_id, item_id)
+        except BatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except JobNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except BatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        batch = batches.get_batch(batch_id)
+        assert batch is not None
+        return batch.summary()
+
+    @application.post("/api/batches/{batch_id}/retry")
+    async def retry_batch(
+        batch_id: str, payload: BatchRetryRequest | None = None
+    ) -> dict[str, Any]:
+        try:
+            batch = batches.retry(batch_id, payload.item_ids if payload else None)
+        except BatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except BatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        except JobError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        return batch.summary()
+
+    @application.post("/api/batches/{batch_id}/documents/{item_id}/retry")
+    async def retry_batch_item(batch_id: str, item_id: str) -> dict[str, Any]:
+        try:
+            batch = batches.retry(batch_id, [item_id])
+        except BatchNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=exc.message) from exc
+        except BatchConflictError as exc:
+            raise HTTPException(status_code=409, detail=exc.message) from exc
+        except JobError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+        return batch.summary()
+
+    @application.get("/api/batches/{batch_id}/events")
+    async def batch_events(
+        batch_id: str, request: Request, after: int = Query(default=0, ge=0)
+    ):
+        batch = batches.get_batch(batch_id)
+        if batch is None:
+            raise HTTPException(status_code=404, detail="Document queue not found.")
+        bus = batch.bus
+        headers = {
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        }
+
+        if bus is None:
+            async def snapshot_generator():
+                summary = batch.summary()
+                yield f"data: {json.dumps({'type': 'batch', 'batch_id': batch_id, 'summary': summary}, ensure_ascii=False)}\n\n"
+                if batch.status != "running":
+                    done = {
+                        "type": "done",
+                        "batch_id": batch_id,
+                        "status": batch.status,
+                        "error": batch.error,
+                        "summary": summary,
+                    }
+                    yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
+
+            return StreamingResponse(
+                snapshot_generator(), media_type="text/event-stream", headers=headers
+            )
+
+        async def event_generator():
+            try:
+                async for chunk in bus.stream(after=after):
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("SSE stream failed for document queue %s", batch_id)
+
+        return StreamingResponse(
+            event_generator(), media_type="text/event-stream", headers=headers
+        )
+
+    # ------------------------------------------------------------------
     # History
     # ------------------------------------------------------------------
     @application.get("/api/history")
@@ -513,7 +689,21 @@ def create_app(
         target_language = payload.target_language
         title = payload.title
         source_bytes: bytes | None = None
-        if payload.job_id:
+        if payload.batch_id:
+            try:
+                document, output_blocks = await asyncio.to_thread(
+                    batches.combined_export, payload.batch_id
+                )
+            except BatchNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=exc.message) from exc
+            except JobError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+            batch = batches.get_batch(payload.batch_id)
+            if batch is not None:
+                title = title or batch.title
+                target_language = target_language or batch.settings.target_language
+            source_bytes = None
+        elif payload.job_id:
             record = await asyncio.to_thread(history.get, payload.job_id)
             if record is None:
                 raise HTTPException(status_code=404, detail="Translation not found.")

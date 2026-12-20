@@ -7,6 +7,7 @@ import type {
   SidebarTab,
 } from '../types';
 import { cn } from '../lib/utils';
+import { useFileDrop } from '../lib/fileDrop';
 import { GlossaryPanel } from './GlossaryPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { ProvidersPanel } from './ProvidersPanel';
@@ -33,6 +34,7 @@ interface SidebarProps {
   onNewTranslation: () => void;
   onOpenSetup?: () => void;
   onClose?: () => void;
+  onDropFiles?: (files: File[]) => void;
 }
 
 const TABS: Array<{ id: SidebarTab; label: string; icon: typeof History }> = [
@@ -53,9 +55,17 @@ export function Sidebar({
   onNewTranslation,
   onOpenSetup,
   onClose,
+  onDropFiles,
 }: SidebarProps) {
+  const { active: dropActive, dropProps } = useFileDrop((files) => onDropFiles?.(files));
   return (
-    <aside className="flex h-full w-[340px] max-w-[92vw] shrink-0 flex-col border-r border-border/75 bg-panel/50 backdrop-blur-xl">
+    <aside
+      className={cn(
+        'flex h-full w-[340px] max-w-[92vw] shrink-0 flex-col border-r border-border/75 bg-panel/50 backdrop-blur-xl transition-shadow',
+        dropActive && 'ring-2 ring-inset ring-accent/40',
+      )}
+      {...dropProps}
+    >
       {onClose ? (
         <div className="flex items-center justify-between px-4 pt-3">
           <span className="section-label">Library</span>

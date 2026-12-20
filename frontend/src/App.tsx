@@ -7,6 +7,8 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  BatchItemSummary,
+  BatchSummary,
   Catalog,
   GlossaryTerm,
   HistoryItem,
@@ -19,13 +21,16 @@ import type {
   SetupState,
   SidebarTab,
 } from './types';
-import { api, jobEventsUrl, PREF_DEFAULTS } from './lib/api';
+import { api, batchEventsUrl, jobEventsUrl, PREF_DEFAULTS } from './lib/api';
 import { SAMPLE_MARKDOWN } from './lib/sample';
 import {
+  clearActiveBatchId,
   loadGlossary,
+  loadActiveBatchId,
   loadPrefs,
   readStoredTheme,
   saveGlossary,
+  saveActiveBatchId,
   savePrefs,
   storeTheme,
 } from './lib/storage';
@@ -38,6 +43,11 @@ import {
   resetOutputBlock,
 } from './lib/utils';
 import { newTranslationSession } from './lib/newTranslation';
+import {
+  queuedFileFromFile,
+  shouldQueueFiles,
+} from './lib/queuedFiles';
+import type { PendingQueueFile } from './lib/queuedFiles';
 import { Header, BrandMark } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { EmptyState } from './components/EmptyState';
@@ -70,6 +80,16 @@ interface JobEvent {
   status?: string;
   translated_blocks?: number;
   total_translatable_blocks?: number;
+}
+
+interface BatchEvent {
+  type: string;
+  seq?: number;
+  batch_id?: string;
+  item?: BatchItemSummary;
+  summary?: BatchSummary;
+  status?: string;
+  error?: string | null;
 }
 
 function toJobStatus(value: unknown): JobStatus {
@@ -179,6 +199,13 @@ export default function App() {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteBusy, setPasteBusy] = useState(false);
   const [dragActive, setDragActive] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<PendingQueueFile[]>([]);
+  const [batch, setBatch] = useState<BatchSummary | null>(null);
+  const [batchResults, setBatchResults] = useState<Record<string, HistoryRecord>>({});
+  const [batchViewItemId, setBatchViewItemId] = useState<string | null>(null);
+  const [batchStarting, setBatchStarting] = useState(false);
+  const [batchCancelling, setBatchCancelling] = useState(false);
+  const [batchRetrying, setBatchRetrying] = useState(false);
 
   const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
@@ -206,6 +233,15 @@ export default function App() {
   const parsingRef = useRef(false);
   const pasteBusyRef = useRef(false);
   const sampleBusyRef = useRef(false);
+  const batchRef = useRef<BatchSummary | null>(null);
+  const batchResultsRef = useRef<Record<string, HistoryRecord>>({});
+  const batchResultLoadingRef = useRef<Set<string>>(new Set());
+  const batchStreamRef = useRef<EventSource | null>(null);
+  const batchStreamClosedRef = useRef(true);
+  const batchReconnectTimerRef = useRef<number | null>(null);
+  const batchReconnectAttemptsRef = useRef(0);
+  const batchLastSeqRef = useRef(0);
+  const connectBatchStreamRef = useRef<(id: string, after?: number) => void>(() => undefined);
 
   /* ---------------------------------------------------------------- */
   /* stable state helpers                                              */
@@ -229,6 +265,21 @@ export default function App() {
     docRef.current = next;
     setDocState(next);
   }, []);
+
+  const applyBatch = useCallback((next: BatchSummary | null) => {
+    batchRef.current = next;
+    setBatch(next);
+  }, []);
+
+  const applyBatchResults = useCallback(
+    (updater: Record<string, HistoryRecord> | ((previous: Record<string, HistoryRecord>) => Record<string, HistoryRecord>)) => {
+      const next =
+        typeof updater === 'function' ? updater(batchResultsRef.current) : updater;
+      batchResultsRef.current = next;
+      setBatchResults(next);
+    },
+    [],
+  );
 
   /* ---------------------------------------------------------------- */
   /* theme, preferences, glossary persistence                          */
@@ -350,6 +401,243 @@ export default function App() {
   }, []);
 
   useEffect(() => () => closeStream(), [closeStream]);
+
+  const closeBatchStream = useCallback(() => {
+    batchStreamClosedRef.current = true;
+    if (batchReconnectTimerRef.current !== null) {
+      window.clearTimeout(batchReconnectTimerRef.current);
+      batchReconnectTimerRef.current = null;
+    }
+    const source = batchStreamRef.current;
+    batchStreamRef.current = null;
+    if (source) source.close();
+  }, []);
+
+  useEffect(() => () => closeBatchStream(), [closeBatchStream]);
+
+  const syncBatchFromServer = useCallback(
+    async (id: string) => {
+      try {
+        const summary = await api.getBatch(id);
+        if (batchRef.current?.batch_id !== id) return;
+        applyBatch(summary);
+        if (summary.status !== 'running') closeBatchStream();
+      } catch {
+        // The next refresh or action will surface connectivity problems.
+      }
+    },
+    [applyBatch, closeBatchStream],
+  );
+
+  const handleBatchEvent = useCallback(
+    (event: BatchEvent, connectionId: string) => {
+      if (batchRef.current?.batch_id !== connectionId) return;
+      if (event.summary) applyBatch(event.summary);
+      if (event.type !== 'done') return;
+      closeBatchStream();
+      const summary = event.summary || batchRef.current;
+      const nextStatus = toJobStatus(event.status ?? summary?.status);
+      void refreshHistory();
+      if (!summary) return;
+      if (nextStatus === 'completed') {
+        toast({
+          kind: 'success',
+          title: 'Queue complete',
+          description: `${summary.completed_documents} of ${summary.total_documents} documents translated. Each document was saved to history.`,
+        });
+      } else if (nextStatus === 'partial') {
+        toast({
+          kind: 'warning',
+          title: 'Queue finished with some failures',
+          description:
+            event.error ||
+            summary.error ||
+            `${summary.failed_documents} document(s) failed. Retry them from the queue.`,
+        });
+      } else if (nextStatus === 'cancelled') {
+        toast({
+          kind: 'info',
+          title: 'Queue cancelled',
+          description:
+            'Finished documents were kept. Retry cancelled documents from the queue whenever you are ready.',
+        });
+      } else if (nextStatus === 'error') {
+        toast({
+          kind: 'error',
+          title: 'Queue failed',
+          description: event.error || summary.error || 'No documents could be completed.',
+        });
+      }
+    },
+    [applyBatch, closeBatchStream, refreshHistory, toast],
+  );
+
+  const connectBatchStream = useCallback(
+    (id: string, after = 0) => {
+      batchStreamClosedRef.current = true;
+      if (batchReconnectTimerRef.current !== null) {
+        window.clearTimeout(batchReconnectTimerRef.current);
+        batchReconnectTimerRef.current = null;
+      }
+      const previous = batchStreamRef.current;
+      batchStreamRef.current = null;
+      if (previous) previous.close();
+
+      let source: EventSource;
+      try {
+        source = new EventSource(batchEventsUrl(id, after));
+      } catch {
+        toast({
+          kind: 'error',
+          title: 'Live queue updates are unavailable',
+          description: 'Reload the page to check the queue result.',
+        });
+        return;
+      }
+      batchStreamClosedRef.current = false;
+      batchReconnectAttemptsRef.current = 0;
+      batchLastSeqRef.current = after;
+      batchStreamRef.current = source;
+
+      source.onopen = () => {
+        batchReconnectAttemptsRef.current = 0;
+      };
+      source.onmessage = (message) => {
+        if (batchStreamRef.current !== source) return;
+        let event: BatchEvent;
+        try {
+          event = JSON.parse(message.data) as BatchEvent;
+        } catch {
+          return;
+        }
+        if (typeof event.seq === 'number') {
+          batchLastSeqRef.current = Math.max(batchLastSeqRef.current, event.seq);
+        }
+        handleBatchEvent(event, id);
+      };
+      source.onerror = () => {
+        if (batchStreamRef.current !== source) return;
+        if (batchRef.current?.batch_id !== id) {
+          closeBatchStream();
+          return;
+        }
+        if (batchRef.current?.status !== 'running') {
+          closeBatchStream();
+          return;
+        }
+        source.close();
+        batchStreamRef.current = null;
+        if (batchStreamClosedRef.current) return;
+        batchReconnectAttemptsRef.current += 1;
+        if (batchReconnectAttemptsRef.current > 4) {
+          batchStreamClosedRef.current = true;
+          toast({
+            kind: 'error',
+            title: 'Live queue updates were interrupted',
+            description: 'The saved queue state was refreshed. Reload the page to keep watching.',
+          });
+          void syncBatchFromServer(id);
+          return;
+        }
+        batchReconnectTimerRef.current = window.setTimeout(
+          () => {
+            if (
+              !batchStreamClosedRef.current &&
+              batchRef.current?.batch_id === id &&
+              batchRef.current?.status === 'running' &&
+              !batchStreamRef.current
+            ) {
+              connectBatchStreamRef.current(id, batchLastSeqRef.current);
+            }
+          },
+          900 * batchReconnectAttemptsRef.current,
+        );
+      };
+    },
+    [closeBatchStream, handleBatchEvent, syncBatchFromServer, toast],
+  );
+
+  useEffect(() => {
+    connectBatchStreamRef.current = connectBatchStream;
+  }, [connectBatchStream]);
+
+  // Restore the active document queue after a page refresh.
+  useEffect(() => {
+    if (!appReady) return;
+    const savedId = loadActiveBatchId();
+    if (!savedId) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const summary = await api.getBatch(savedId);
+        if (cancelled) return;
+        applyBatch(summary);
+        setBatchViewItemId(null);
+        if (summary.status === 'running') {
+          batchLastSeqRef.current = 0;
+          batchReconnectAttemptsRef.current = 0;
+          connectBatchStreamRef.current(savedId, 0);
+        }
+      } catch {
+        if (!cancelled) clearActiveBatchId();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [appReady, applyBatch]);
+
+  // Load finished document results without disturbing the rest of the queue.
+  useEffect(() => {
+    if (!batch) return;
+    const batchId = batch.batch_id;
+    const staleIds = Object.keys(batchResultsRef.current).filter((itemId) => {
+      const item = batch.documents.find((entry) => entry.item_id === itemId);
+      return (
+        !item ||
+        !item.history_id ||
+        (item.state !== 'completed' && item.state !== 'failed')
+      );
+    });
+    if (staleIds.length) {
+      applyBatchResults((previous) => {
+        const next = { ...previous };
+        for (const itemId of staleIds) delete next[itemId];
+        return next;
+      });
+    }
+    for (const item of batch.documents) {
+      if (!item.history_id) continue;
+      if (item.state !== 'completed' && item.state !== 'failed') continue;
+      if (batchResultsRef.current[item.item_id]) continue;
+      if (batchResultLoadingRef.current.has(item.item_id)) continue;
+      batchResultLoadingRef.current.add(item.item_id);
+      const historyId = item.history_id;
+      const itemId = item.item_id;
+      void api
+        .getHistory(historyId)
+        .then((record) => {
+          if (batchRef.current?.batch_id !== batchId) return;
+          const currentItem = batchRef.current.documents.find(
+            (entry) => entry.item_id === itemId,
+          );
+          if (
+            !currentItem ||
+            currentItem.history_id !== historyId ||
+            (currentItem.state !== 'completed' && currentItem.state !== 'failed')
+          ) {
+            return;
+          }
+          applyBatchResults((previous) => ({ ...previous, [itemId]: record }));
+        })
+        .catch(() => {
+          // A missing history record is reflected by the queue error state.
+        })
+        .finally(() => {
+          batchResultLoadingRef.current.delete(itemId);
+        });
+    }
+  }, [applyBatchResults, batch]);
 
   const syncFromHistory = useCallback(
     async (id: string) => {
@@ -600,9 +888,20 @@ export default function App() {
   /* ---------------------------------------------------------------- */
   /* document installation and parsing                                 */
   /* ---------------------------------------------------------------- */
+  const clearBatchState = useCallback(() => {
+    closeBatchStream();
+    applyBatch(null);
+    applyBatchResults({});
+    batchResultLoadingRef.current.clear();
+    setBatchViewItemId(null);
+    clearActiveBatchId();
+  }, [applyBatch, applyBatchResults, closeBatchStream]);
+
   const installDocument = useCallback(
     (nextDocument: ParsedDocument) => {
       closeStream();
+      clearBatchState();
+      setPendingFiles([]);
       setJob(null);
       applyDoc(nextDocument);
       setBlocks(makeInitialOutputBlocks(nextDocument.blocks));
@@ -613,10 +912,10 @@ export default function App() {
       setDocSession((value) => value + 1);
       setSidebarOpen(false);
     },
-    [applyDoc, closeStream, setBlocks, setJob],
+    [applyDoc, clearBatchState, closeStream, setBlocks, setJob],
   );
 
-  const handleFile = useCallback(
+  const handleSingleFile = useCallback(
     async (file: File) => {
       if (parsingRef.current) return;
       parsingRef.current = true;
@@ -652,6 +951,28 @@ export default function App() {
       }
     },
     [catalog, installDocument, toast],
+  );
+
+  const handleFiles = useCallback(
+    (files: File[]) => {
+      if (!files.length) return;
+      if (batchRef.current?.status === 'running') {
+        toast({
+          kind: 'info',
+          title: 'A document queue is still running',
+          description: 'Wait for it to finish or cancel it before starting another translation.',
+        });
+        return;
+      }
+      if (shouldQueueFiles(pendingFiles.length, files.length)) {
+        if (batchRef.current) clearBatchState();
+        const additions = files.map((file) => queuedFileFromFile(file));
+        setPendingFiles((previous) => [...previous, ...additions]);
+        return;
+      }
+      void handleSingleFile(files[0]);
+    },
+    [clearBatchState, handleSingleFile, pendingFiles.length, toast],
   );
 
   const handlePasteParse = useCallback(
@@ -711,7 +1032,10 @@ export default function App() {
 
   const handleNewTranslation = useCallback(() => {
     const reset = newTranslationSession(jobIdRef.current, jobStatus);
+    const wasBatchRunning = batchRef.current?.status === 'running';
     closeStream();
+    clearBatchState();
+    setPendingFiles([]);
     setJob(reset.jobId);
     applyDoc(reset.doc);
     setBlocks(reset.outputBlocks);
@@ -729,9 +1053,15 @@ export default function App() {
         title: 'Translation continues in the background',
         description: 'Reopen it from Recent translations whenever you are ready.',
       });
+    } else if (wasBatchRunning) {
+      toast({
+        kind: 'info',
+        title: 'Document queue continues in the background',
+        description: 'Each finished document will be saved to Recent translations.',
+      });
     }
     void refreshHistory();
-  }, [applyDoc, closeStream, jobStatus, refreshHistory, setBlocks, setJob, toast]);
+  }, [applyDoc, clearBatchState, closeStream, jobStatus, refreshHistory, setBlocks, setJob, toast]);
 
   const handleSetupFinished = useCallback(
     (action: SetupAction) => {
@@ -746,19 +1076,19 @@ export default function App() {
 
   const handleFileInput = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
+      const files = Array.from(event.target.files || []);
       event.target.value = '';
-      if (file) void handleFile(file);
+      if (files.length) handleFiles(files);
     },
-    [handleFile],
+    [handleFiles],
   );
 
   const handleCameraCapture = useCallback(
     (file: File) => {
       setCameraOpen(false);
-      void handleFile(file);
+      handleFiles([file]);
     },
-    [handleFile],
+    [handleFiles],
   );
 
   /* ---------------------------------------------------------------- */
@@ -889,6 +1219,117 @@ export default function App() {
     toast,
   ]);
 
+  const handleRemoveQueuedFile = useCallback((id: string) => {
+    setPendingFiles((previous) => previous.filter((file) => file.id !== id));
+  }, []);
+
+  const handleClearQueue = useCallback(() => {
+    setPendingFiles([]);
+  }, []);
+
+  const handleRunQueue = useCallback(async () => {
+    if (!pendingFiles.length || batchStarting) return;
+    if (!catalog || !providers) return;
+    const activeProvider = providers.providers.find((provider) => provider.active);
+    if (!activeProvider) {
+      toast({
+        kind: 'error',
+        title: 'No provider is selected',
+        description: 'Choose a provider in the sidebar first.',
+      });
+      openProviders();
+      return;
+    }
+    if (!activeProvider.configured) {
+      toast({
+        kind: 'warning',
+        title: activeProvider.api_key_required
+          ? `Add a ${activeProvider.name} API key first`
+          : `Configure ${activeProvider.name} first`,
+        description: activeProvider.api_key_required
+          ? 'Paste your key in Providers, then come back and start the queue.'
+          : 'Enter its base URL and model in Providers, then come back and start the queue.',
+      });
+      openProviders();
+      return;
+    }
+    if (
+      prefs.sourceLanguage !== 'auto' &&
+      !catalog.languages.some((language) => language.code === prefs.sourceLanguage)
+    ) {
+      toast({ kind: 'error', title: 'Unsupported source language' });
+      return;
+    }
+    if (!catalog.languages.some((language) => language.code === prefs.targetLanguage)) {
+      toast({ kind: 'error', title: 'Choose a target language first' });
+      return;
+    }
+    setBatchStarting(true);
+    try {
+      const summary = await api.createBatch(
+        pendingFiles.map((queued) => queued.file),
+        {
+          provider: activeProvider.id,
+          model: activeProvider.model || undefined,
+          source_language: prefs.sourceLanguage,
+          target_language: prefs.targetLanguage,
+          style: prefs.style,
+          glossary: glossary.map((term) => ({ ...term })),
+        },
+      );
+      closeStream();
+      setJob(null);
+      applyDoc(null);
+      setBlocks([]);
+      setJobStatus('idle');
+      setJobError(null);
+      setOutputTargetLanguage(summary.target_language || prefs.targetLanguage);
+      setProgress({ ...EMPTY_PROGRESS });
+      setDocSession((value) => value + 1);
+      setPendingFiles([]);
+      applyBatch(summary);
+      applyBatchResults({});
+      batchResultLoadingRef.current.clear();
+      setBatchViewItemId(null);
+      saveActiveBatchId(summary.batch_id);
+      batchLastSeqRef.current = 0;
+      batchReconnectAttemptsRef.current = 0;
+      connectBatchStream(summary.batch_id, 0);
+      setSidebarOpen(false);
+      void refreshHistory();
+      toast({
+        kind: 'info',
+        title: 'Document queue started',
+        description: `${summary.total_documents} document${summary.total_documents === 1 ? '' : 's'} will be translated one at a time.`,
+      });
+    } catch (error) {
+      toast({
+        kind: 'error',
+        title: 'Could not start the document queue',
+        description: errorMessage(error),
+      });
+    } finally {
+      setBatchStarting(false);
+    }
+  }, [
+    applyBatch,
+    applyBatchResults,
+    applyDoc,
+    batchStarting,
+    catalog,
+    closeStream,
+    connectBatchStream,
+    glossary,
+    openProviders,
+    pendingFiles,
+    prefs,
+    providers,
+    refreshHistory,
+    setBlocks,
+    setJob,
+    toast,
+  ]);
+
   const handleCancel = useCallback(async () => {
     const id = jobIdRef.current;
     if (!id || cancelling) return;
@@ -968,6 +1409,89 @@ export default function App() {
     [handleRetry],
   );
 
+  const handleCancelBatch = useCallback(async () => {
+    const current = batchRef.current;
+    if (!current || batchCancelling) return;
+    setBatchCancelling(true);
+    try {
+      const summary = await api.cancelBatch(current.batch_id);
+      if (batchRef.current?.batch_id === current.batch_id) applyBatch(summary);
+    } catch (error) {
+      toast({
+        kind: 'error',
+        title: 'Could not cancel the document queue',
+        description: errorMessage(error),
+      });
+    } finally {
+      setBatchCancelling(false);
+    }
+  }, [applyBatch, batchCancelling, toast]);
+
+  const handleCancelBatchItem = useCallback(
+    async (itemId: string) => {
+      const current = batchRef.current;
+      if (!current) return;
+      try {
+        const summary = await api.cancelBatchItem(current.batch_id, itemId);
+        if (batchRef.current?.batch_id === current.batch_id) applyBatch(summary);
+      } catch (error) {
+        toast({
+          kind: 'error',
+          title: 'Could not cancel that document',
+          description: errorMessage(error),
+        });
+      }
+    },
+    [applyBatch, toast],
+  );
+
+  const retryBatchAction = useCallback(
+    async (run: (batchId: string) => Promise<BatchSummary>) => {
+      const current = batchRef.current;
+      if (!current || batchRetrying) return;
+      setBatchRetrying(true);
+      try {
+        const summary = await run(current.batch_id);
+        if (batchRef.current?.batch_id !== current.batch_id) return;
+        closeBatchStream();
+        applyBatch(summary);
+        batchLastSeqRef.current = 0;
+        batchReconnectAttemptsRef.current = 0;
+        connectBatchStream(current.batch_id, 0);
+        void refreshHistory();
+      } catch (error) {
+        toast({
+          kind: 'error',
+          title: 'Could not retry the queue',
+          description: errorMessage(error),
+        });
+        void syncBatchFromServer(current.batch_id);
+      } finally {
+        setBatchRetrying(false);
+      }
+    },
+    [
+      applyBatch,
+      batchRetrying,
+      closeBatchStream,
+      connectBatchStream,
+      refreshHistory,
+      syncBatchFromServer,
+      toast,
+    ],
+  );
+
+  const handleRetryBatchItem = useCallback(
+    (itemId: string) => {
+      void retryBatchAction((batchId) => api.retryBatchItem(batchId, itemId));
+    },
+    [retryBatchAction],
+  );
+
+  const handleRetryBatchFailed = useCallback(() => {
+    void retryBatchAction((batchId) => api.retryBatch(batchId));
+  }, [retryBatchAction]);
+
   /* ---------------------------------------------------------------- */
   /* inline editing                                                    */
   /* ---------------------------------------------------------------- */
@@ -1039,6 +1563,8 @@ export default function App() {
       setOpeningId(id);
       try {
         const record: HistoryRecord = await api.getHistory(id);
+        clearBatchState();
+        setPendingFiles([]);
         closeStream();
         setJob(record.id);
         applyDoc(record.document);
@@ -1080,7 +1606,18 @@ export default function App() {
         setOpeningId(null);
       }
     },
-    [applyDoc, catalog, closeStream, connectStream, openingId, prefs.targetLanguage, setBlocks, setJob, toast],
+    [
+      applyDoc,
+      catalog,
+      clearBatchState,
+      closeStream,
+      connectStream,
+      openingId,
+      prefs.targetLanguage,
+      setBlocks,
+      setJob,
+      toast,
+    ],
   );
 
   const confirmDelete = useCallback(async () => {
@@ -1134,19 +1671,14 @@ export default function App() {
     };
     const onDrop = (event: DragEvent) => {
       if (!hasFiles(event)) return;
+      const alreadyHandled = event.defaultPrevented;
       event.preventDefault();
       depth = 0;
       setDragActive(false);
+      if (alreadyHandled) return;
       const files = event.dataTransfer?.files;
       if (!files || files.length === 0) return;
-      if (files.length > 1) {
-        toast({
-          kind: 'info',
-          title: 'One file at a time',
-          description: 'Only the first dropped file was parsed.',
-        });
-      }
-      void handleFile(files[0]);
+      handleFiles(Array.from(files));
     };
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
@@ -1158,7 +1690,7 @@ export default function App() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [handleFile, toast]);
+  }, [handleFiles]);
 
   useEffect(() => {
     if (!sidebarOpen) return;
@@ -1199,6 +1731,7 @@ export default function App() {
         onToggleSidebar={() => setSidebarOpen(true)}
         onOpenProviders={openProviders}
         onNewTranslation={handleNewTranslation}
+        onDropFiles={handleFiles}
       />
 
       <div className="relative flex min-h-0 flex-1">
@@ -1215,12 +1748,45 @@ export default function App() {
               languages={catalog.languages}
               onNewTranslation={handleNewTranslation}
               onOpenSetup={openSetupGuide}
+              onDropFiles={handleFiles}
             />
           </div>
         ) : null}
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          {doc ? (
+          {pendingFiles.length > 0 && !batch ? (
+            <EmptyState
+              catalog={catalog}
+              onPickFile={() => fileInputRef.current?.click()}
+              onOpenCamera={openCamera}
+              onOpenPaste={openPaste}
+              onParseSample={() => void handleSample()}
+              sampleLoading={sampleLoading}
+              onDropFiles={handleFiles}
+              queue={pendingFiles}
+              onRemoveQueuedFile={handleRemoveQueuedFile}
+              onAddFiles={() => fileInputRef.current?.click()}
+              onClearQueue={handleClearQueue}
+              onRunQueue={() => void handleRunQueue()}
+              queueStarting={batchStarting}
+            />
+          ) : batch ? (
+            <Workspace
+              batch={batch}
+              results={batchResults}
+              viewItemId={batchViewItemId}
+              onSelectItem={setBatchViewItemId}
+              onCancelBatch={() => void handleCancelBatch()}
+              onCancelItem={(itemId) => void handleCancelBatchItem(itemId)}
+              onRetryItem={(itemId) => void handleRetryBatchItem(itemId)}
+              onRetryFailed={() => void handleRetryBatchFailed()}
+              cancelling={batchCancelling}
+              retrying={batchRetrying}
+              onNewTranslation={handleNewTranslation}
+              catalog={catalog}
+              providers={providers}
+            />
+          ) : doc ? (
             <Workspace
               key={docSession}
               doc={doc}
@@ -1250,6 +1816,7 @@ export default function App() {
               onPickFile={() => fileInputRef.current?.click()}
               onOpenCamera={openCamera}
               onOpenPaste={openPaste}
+              onDropFiles={handleFiles}
             />
           ) : (
             <EmptyState
@@ -1259,6 +1826,7 @@ export default function App() {
               onOpenPaste={openPaste}
               onParseSample={() => void handleSample()}
               sampleLoading={sampleLoading}
+              onDropFiles={handleFiles}
             />
           )}
           {readingFile ? (
@@ -1266,6 +1834,15 @@ export default function App() {
               filename={readingFile.name}
               size={readingFile.size}
               kind={readingFile.kind}
+            />
+          ) : batchStarting ? (
+            <ReadingOverlay
+              filename={
+                pendingFiles.length > 1
+                  ? `${pendingFiles.length} documents`
+                  : pendingFiles[0]?.name || 'Document queue'
+              }
+              stage="translation"
             />
           ) : starting && doc ? (
             <ReadingOverlay
@@ -1298,6 +1875,7 @@ export default function App() {
                   onNewTranslation={handleNewTranslation}
                   onOpenSetup={openSetupGuide}
                   onClose={() => setSidebarOpen(false)}
+                  onDropFiles={handleFiles}
                 />
               ) : null}
             </div>
@@ -1311,9 +1889,9 @@ export default function App() {
             <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-accent/25 bg-accent/10 text-accent">
               <Upload className="h-7 w-7" strokeWidth={1.7} />
             </div>
-            <p className="mt-4 font-display text-[28px] font-medium tracking-[-0.015em] text-ink">Drop to parse</p>
+            <p className="mt-4 font-display text-[28px] font-medium tracking-[-0.015em] text-ink">Drop to add documents</p>
             <p className="mt-1 text-[12.5px] text-muted">
-              PDF, Word, Excel, EPUB, subtitles, localization files, images, and more.
+              PDF, Word, Excel, EPUB, subtitles, localization files, images, and more — mix formats in one drop.
             </p>
           </div>
         </div>
@@ -1322,6 +1900,7 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept={accept}
         className="hidden"
         onChange={handleFileInput}

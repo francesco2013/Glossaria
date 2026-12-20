@@ -1,13 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Download } from 'lucide-react';
-import type { ExportFormat, OutputBlock, ParsedDocument } from '../types';
+import type { DocumentState, ExportFormat, OutputBlock, ParsedDocument } from '../types';
 import { api } from '../lib/api';
 import { cn } from '../lib/utils';
 import { useToast } from './Toasts';
-import { Spinner } from './ui';
+import { Select, Spinner } from './ui';
+
+export interface ExportBatchDocument {
+  itemId: string;
+  jobId: string | null;
+  title: string;
+  state: DocumentState;
+}
+
+export interface ExportBatch {
+  id: string;
+  title: string;
+  targetLanguage: string | null;
+  documents: ExportBatchDocument[];
+}
 
 interface ExportMenuProps {
-  document: ParsedDocument;
+  document: ParsedDocument | null;
   outputBlocks: OutputBlock[];
   jobId: string | null;
   title: string;
@@ -16,7 +30,12 @@ interface ExportMenuProps {
   defaultFormatId: string;
   disabled: boolean;
   disabledReason?: string;
+  batch?: ExportBatch | null;
+  defaultScope?: 'batch' | 'document';
+  selectedItemId?: string | null;
 }
+
+type ExportScope = 'batch' | 'document';
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -41,16 +60,42 @@ export function ExportMenu({
   defaultFormatId,
   disabled,
   disabledReason,
+  batch = null,
+  defaultScope = 'batch',
+  selectedItemId = null,
 }: ExportMenuProps) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
+  const [scope, setScope] = useState<ExportScope>(batch ? defaultScope : 'document');
+  const [selectedDocId, setSelectedDocId] = useState<string>(
+    selectedItemId || batch?.documents.find((doc) => doc.jobId)?.itemId || '',
+  );
   const rootRef = useRef<HTMLDivElement>(null);
 
   const defaultFormat = useMemo(
     () => formats.find((format) => format.id === defaultFormatId) || formats[0],
     [formats, defaultFormatId],
   );
+
+  const exportableDocuments = useMemo(
+    () => (batch?.documents || []).filter((doc) => Boolean(doc.jobId)),
+    [batch],
+  );
+  const completedCount = useMemo(
+    () => (batch?.documents || []).filter((doc) => doc.state === 'completed').length,
+    [batch],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setScope(batch ? defaultScope : 'document');
+    setSelectedDocId(
+      selectedItemId ||
+        batch?.documents.find((doc) => doc.jobId)?.itemId ||
+        '',
+    );
+  }, [open, batch, defaultScope, selectedItemId]);
 
   useEffect(() => {
     if (!open) return;
@@ -73,14 +118,39 @@ export function ExportMenu({
     if (disabled || busyFormat) return;
     setBusyFormat(formatId);
     try {
-      const { blob, filename, notice } = await api.exportDocument({
-        format: formatId,
-        job_id: jobId || undefined,
-        document: parsedDocument,
-        output_blocks: outputBlocks,
-        title,
-        target_language: targetLanguage || undefined,
-      });
+      let result: { blob: Blob; filename: string; notice?: string };
+      if (batch && scope === 'batch') {
+        result = await api.exportDocument({
+          format: formatId,
+          batch_id: batch.id,
+          title: batch.title,
+          target_language: batch.targetLanguage || undefined,
+        });
+      } else if (batch && scope === 'document') {
+        const chosen = exportableDocuments.find((doc) => doc.itemId === selectedDocId) || exportableDocuments[0];
+        if (!chosen?.jobId) {
+          throw new Error('Choose a completed document to export.');
+        }
+        result = await api.exportDocument({
+          format: formatId,
+          job_id: chosen.jobId,
+          title: chosen.title,
+          target_language: batch.targetLanguage || undefined,
+        });
+      } else {
+        if (!parsedDocument) {
+          throw new Error('There is no document to export.');
+        }
+        result = await api.exportDocument({
+          format: formatId,
+          job_id: jobId || undefined,
+          document: parsedDocument,
+          output_blocks: outputBlocks,
+          title,
+          target_language: targetLanguage || undefined,
+        });
+      }
+      const { blob, filename, notice } = result;
       triggerDownload(blob, filename);
       const format = formats.find((item) => item.id === formatId);
       toast({
@@ -108,14 +178,25 @@ export function ExportMenu({
 
   if (!defaultFormat) return null;
 
+  const scopedDisabled = batch
+    ? scope === 'batch'
+      ? completedCount === 0
+      : exportableDocuments.length === 0
+    : false;
+  const effectiveDisabled = disabled || scopedDisabled;
+
   return (
-    <div ref={rootRef} className="relative" title={disabled ? disabledReason : undefined}>
+    <div
+      ref={rootRef}
+      className="relative"
+      title={disabled ? disabledReason : undefined}
+    >
       <div className="flex items-stretch">
         <button
           type="button"
           className="btn btn-primary btn-sm min-h-11 rounded-r-none pr-3 md:min-h-0"
           onClick={() => handleExport(defaultFormat.id)}
-          disabled={disabled || Boolean(busyFormat)}
+          disabled={effectiveDisabled || Boolean(busyFormat)}
         >
           {busyFormat === defaultFormat.id ? (
             <Spinner className="h-3.5 w-3.5" />
@@ -140,8 +221,65 @@ export function ExportMenu({
       </div>
 
       {open ? (
-        <div className="menu-panel right-0 top-[calc(100%+8px)] w-[268px] max-w-[calc(100vw-24px)]" role="menu">
-          <p className="section-label px-2.5 pb-1.5 pt-1">Export translated document</p>
+        <div className="menu-panel right-0 top-[calc(100%+8px)] w-[292px] max-w-[calc(100vw-24px)]" role="menu">
+          {batch ? (
+            <div className="px-1.5 pb-2 pt-1">
+              <p className="section-label px-1 pb-1.5">Export scope</p>
+              <div
+                className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-panel2/55 p-0.5"
+                role="group"
+                aria-label="Export scope"
+              >
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={scope === 'batch'}
+                  className={cn(
+                    'flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-md px-2 text-[10.5px] font-medium transition-colors',
+                    scope === 'batch' ? 'bg-panel text-ink shadow-sm' : 'text-muted hover:text-ink',
+                  )}
+                  onClick={() => setScope('batch')}
+                >
+                  Complete batch
+                  <span className="rounded-full bg-accent/10 px-1.5 py-0.5 font-mono text-[9px] text-accent">
+                    {completedCount}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={scope === 'document'}
+                  disabled={exportableDocuments.length === 0}
+                  className={cn(
+                    'flex min-h-9 flex-1 items-center justify-center rounded-md px-2 text-[10.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40',
+                    scope === 'document' ? 'bg-panel text-ink shadow-sm' : 'text-muted hover:text-ink',
+                  )}
+                  onClick={() => setScope('document')}
+                >
+                  Single document
+                </button>
+              </div>
+              {scope === 'document' ? (
+                <Select
+                  aria-label="Document to export"
+                  value={selectedDocId || exportableDocuments[0]?.itemId || ''}
+                  onChange={(event) => setSelectedDocId(event.target.value)}
+                  wrapperClassName="mt-2"
+                  className="min-h-9 py-1.5 pl-2.5 pr-8 text-[11.5px]"
+                >
+                  {exportableDocuments.map((doc) => (
+                    <option key={doc.itemId} value={doc.itemId}>
+                      {doc.title}
+                      {doc.state === 'completed' ? '' : ` · ${doc.state}`}
+                    </option>
+                  ))}
+                </Select>
+              ) : null}
+            </div>
+          ) : null}
+          <p className="section-label px-2.5 pb-1.5 pt-1">
+            {batch && scope === 'batch' ? 'Export complete batch' : 'Export translated document'}
+          </p>
           {formats.map((format) => (
             <button
               key={format.id}
@@ -165,8 +303,9 @@ export function ExportMenu({
             </button>
           ))}
           <p className="px-2.5 pb-1 pt-1.5 text-[10px] leading-relaxed text-faint">
-            The original format is selected by default and preserves the source layout, styles, and images.
-            Other formats remain available.
+            {batch
+              ? 'The complete batch contains every completed document in queue order. Choose Single document to export just one file.'
+              : 'The original format is selected by default and preserves the source layout, styles, and images. Other formats remain available.'}
           </p>
         </div>
       ) : null}

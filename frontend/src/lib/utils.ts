@@ -247,6 +247,55 @@ export function fileAcceptList(preferred: Array<{ extensions: string[] }> | unde
   ].join(',');
 }
 
+const FILE_FORMAT_LABELS: Record<string, string> = {
+  txt: 'Text',
+  text: 'Text',
+  log: 'Text',
+  md: 'Markdown',
+  markdown: 'Markdown',
+  pdf: 'PDF',
+  docx: 'Word',
+  odt: 'OpenDocument',
+  pptx: 'PowerPoint',
+  xlsx: 'Excel',
+  xlsm: 'Excel',
+  csv: 'CSV',
+  tsv: 'TSV',
+  html: 'HTML',
+  htm: 'HTML',
+  xhtml: 'HTML',
+  epub: 'EPUB',
+  rtf: 'RTF',
+  srt: 'SubRip',
+  vtt: 'WebVTT',
+  json: 'JSON',
+  yaml: 'YAML',
+  yml: 'YAML',
+  po: 'Gettext PO',
+  pot: 'Gettext PO',
+  png: 'Image',
+  jpg: 'Image',
+  jpeg: 'Image',
+  webp: 'Image',
+  bmp: 'Image',
+  tif: 'Image',
+  tiff: 'Image',
+  gif: 'Image',
+};
+
+export function fileExtension(filename: string): string {
+  const name = filename.toLowerCase();
+  const dot = name.lastIndexOf('.');
+  if (dot < 0 || dot === name.length - 1) return '';
+  return name.slice(dot + 1);
+}
+
+export function fileFormatLabel(filename: string): string {
+  const extension = fileExtension(filename);
+  if (!extension) return 'Document';
+  return FILE_FORMAT_LABELS[extension] || extension.toUpperCase();
+}
+
 export function truncateMiddle(value: string, head = 8, tail = 6): string {
   if (value.length <= head + tail + 1) return value;
   return `${value.slice(0, head)}…${value.slice(-tail)}`;

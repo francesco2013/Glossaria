@@ -1,4 +1,5 @@
 import type {
+  BatchSummary,
   Catalog,
   ExportFormat,
   FormatsCatalog,
@@ -170,6 +171,50 @@ export const api = {
     return requestJson<JobSummary>('api/jobs', jsonInit('POST', { document, settings }));
   },
 
+  async createBatch(
+    files: File[],
+    settings: TranslationSettings,
+    title?: string,
+  ): Promise<BatchSummary> {
+    const form = new FormData();
+    for (const file of files) form.append('files', file, file.name);
+    form.append('settings', JSON.stringify(settings));
+    if (title?.trim()) form.append('title', title.trim());
+    return requestJson<BatchSummary>('api/batches', { method: 'POST', body: form });
+  },
+
+  async getBatch(batchId: string): Promise<BatchSummary> {
+    return requestJson<BatchSummary>(`api/batches/${encodeURIComponent(batchId)}`);
+  },
+
+  async cancelBatch(batchId: string): Promise<BatchSummary> {
+    return requestJson<BatchSummary>(`api/batches/${encodeURIComponent(batchId)}/cancel`, {
+      method: 'POST',
+    });
+  },
+
+  async cancelBatchItem(batchId: string, itemId: string): Promise<BatchSummary> {
+    return requestJson<BatchSummary>(
+      `api/batches/${encodeURIComponent(batchId)}/documents/${encodeURIComponent(itemId)}/cancel`,
+      { method: 'POST' },
+    );
+  },
+
+  async retryBatch(batchId: string, itemIds?: string[]): Promise<BatchSummary> {
+    const payload = itemIds ? { item_ids: itemIds } : {};
+    return requestJson<BatchSummary>(
+      `api/batches/${encodeURIComponent(batchId)}/retry`,
+      jsonInit('POST', payload),
+    );
+  },
+
+  async retryBatchItem(batchId: string, itemId: string): Promise<BatchSummary> {
+    return requestJson<BatchSummary>(
+      `api/batches/${encodeURIComponent(batchId)}/documents/${encodeURIComponent(itemId)}/retry`,
+      { method: 'POST' },
+    );
+  },
+
   async getJob(jobId: string): Promise<JobSummary> {
     return requestJson<JobSummary>(`api/jobs/${jobId}`);
   },
@@ -207,8 +252,9 @@ export const api = {
   async exportDocument(payload: {
     format: string;
     job_id?: string;
-    document: ParsedDocument;
-    output_blocks: OutputBlock[];
+    batch_id?: string;
+    document?: ParsedDocument;
+    output_blocks?: OutputBlock[];
     title?: string;
     target_language?: string;
   }): Promise<{ blob: Blob; filename: string; notice?: string }> {
@@ -236,6 +282,10 @@ export const api = {
 
 export function jobEventsUrl(jobId: string, after = 0): string {
   return `api/jobs/${encodeURIComponent(jobId)}/events?after=${Math.max(0, Math.floor(after))}`;
+}
+
+export function batchEventsUrl(batchId: string, after = 0): string {
+  return `api/batches/${encodeURIComponent(batchId)}/events?after=${Math.max(0, Math.floor(after))}`;
 }
 
 export function exportFormatsFor(catalog: Catalog | null): ExportFormat[] {

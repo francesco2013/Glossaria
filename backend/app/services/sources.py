@@ -87,6 +87,15 @@ class SourceStore:
             except OSError:
                 pass
 
+    def read_staged(self, source_id: str | None) -> bytes | None:
+        path = self._path(self.staged_dir, source_id)
+        if path is None or not path.is_file():
+            return None
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+
     def claim(self, source_id: str | None, job_id: str) -> bool:
         """Attach a staged file (or copy an existing job's file) to a new job."""
         if not self._valid_id(job_id):

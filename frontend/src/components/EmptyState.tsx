@@ -13,6 +13,9 @@ import {
 } from 'lucide-react';
 import type { Catalog } from '../types';
 import { cn } from '../lib/utils';
+import { useFileDrop } from '../lib/fileDrop';
+import { FileQueuePanel } from './QueuePanels';
+import type { QueuedFileView } from './QueuePanels';
 
 interface EmptyStateProps {
   catalog: Catalog | null;
@@ -21,6 +24,14 @@ interface EmptyStateProps {
   onOpenPaste: () => void;
   onParseSample: () => void;
   sampleLoading?: boolean;
+  onDropFiles?: (files: File[]) => void;
+  queue?: QueuedFileView[];
+  onRemoveQueuedFile?: (id: string) => void;
+  onAddFiles?: () => void;
+  onClearQueue?: () => void;
+  onRunQueue?: () => void;
+  queueStarting?: boolean;
+  queueDisabledReason?: string;
 }
 
 const FORMAT_SHORT_LABELS: Record<string, string> = {
@@ -50,8 +61,17 @@ export function EmptyState({
   onOpenPaste,
   onParseSample,
   sampleLoading,
+  onDropFiles,
+  queue = [],
+  onRemoveQueuedFile,
+  onAddFiles,
+  onClearQueue,
+  onRunQueue,
+  queueStarting,
+  queueDisabledReason,
 }: EmptyStateProps) {
   const [showAllFormats, setShowAllFormats] = useState(false);
+  const { active: dropActive, dropProps } = useFileDrop((files) => onDropFiles?.(files));
   const formats = useMemo(() => {
     const source = catalog?.inputFormats || [];
     return source.filter((format) => format.id !== 'paste');
@@ -59,7 +79,14 @@ export function EmptyState({
   const visibleFormats = showAllFormats ? formats : formats.slice(0, 12);
 
   return (
-    <div className="relative min-h-0 flex-1 overflow-y-auto">
+    <div
+      className={cn(
+        'relative min-h-0 flex-1 overflow-y-auto transition-shadow',
+        dropActive && 'ring-2 ring-inset ring-accent/40',
+      )}
+      data-testid="empty-state"
+      {...dropProps}
+    >
       <div className="pointer-events-none absolute inset-x-0 top-0 mx-auto h-[380px] max-w-4xl opacity-80">
         <div className="absolute left-1/2 top-10 h-64 w-64 -translate-x-1/2 rounded-full bg-accent/10 blur-3xl" />
         <div className="absolute left-[30%] top-24 h-40 w-40 rounded-full bg-accent/[0.06] blur-2xl" />
@@ -67,6 +94,19 @@ export function EmptyState({
 
       <div className="relative mx-auto flex min-h-full w-full max-w-5xl flex-col justify-center px-4 py-8 md:px-8 md:py-12">
         <div className="mx-auto w-full max-w-3xl animate-slide-up">
+          {queue.length > 0 ? (
+            <div className="mb-5">
+              <FileQueuePanel
+                files={queue}
+                onRemove={(id) => onRemoveQueuedFile?.(id)}
+                onAddFiles={() => (onAddFiles ? onAddFiles() : onPickFile())}
+                onClear={onClearQueue}
+                onRun={() => onRunQueue?.()}
+                starting={queueStarting}
+                disabledReason={queueDisabledReason}
+              />
+            </div>
+          ) : null}
           <div className="mb-6 text-center">
             <span className="inline-flex items-center gap-2 rounded-full border border-accent/25 bg-accent/[0.07] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.22em] text-accent">
               <Sparkles className="h-3 w-3" />
@@ -92,15 +132,15 @@ export function EmptyState({
               <Upload className="h-6 w-6" strokeWidth={1.8} />
             </div>
             <p className="relative mt-4 font-display text-[24px] font-medium leading-tight tracking-[-0.01em] text-ink">
-              Drop a document here
+              {queue.length > 0 ? 'Drop more documents here' : 'Drop documents here'}
             </p>
             <p className="relative mt-1.5 text-[12.5px] text-muted">
-              or click to choose a file from your computer
+              or click to choose files from your computer — mix formats freely
             </p>
             <div className="relative mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <span className="btn btn-primary">
                 <Upload className="h-3.5 w-3.5" />
-                Choose file
+                Choose files
               </span>
               <button
                 type="button"
