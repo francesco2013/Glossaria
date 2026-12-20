@@ -293,3 +293,17 @@
 .animate-slide-in-left {
   animation: slide-in-left 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Reading mode retains the same scroll pane and translated blocks. */
+.reader-focus > .reader-chrome,
+.reader-focus > [data-testid="mobile-workspace-header"] {
+  display: none;
+}
+
+.reader-focus .block-copy {
+  display: none;
+}
+
+.reader-focus .block-content {
+  padding-inline-end: 0;
+}

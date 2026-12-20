@@ -65,7 +65,7 @@ def _cjk_alias(text: str) -> str | None:
 
 
 def _resolve_font(text: str, *, bold: bool, italic: bool) -> tuple[str, str | None]:
-    import fitz
+    import pymupdf as fitz
 
     best: tuple[int, str, str | None] | None = None
     alias = _cjk_alias(text)
@@ -152,20 +152,11 @@ def _insert_fitted(
         if result >= 0:
             return
         current *= 0.92
-    # Last-resort insertion keeps the translation rather than silently losing it.
-    page.insert_text(
-        (rect.x0, rect.y0 + minimum),
-        text,
-        fontsize=minimum,
-        fontname=fontname,
-        fontfile=fontfile,
-        color=color,
-        rotate=int(rotation or 0),
-    )
+    raise ExporterError("Translated text cannot fit in its original PDF text box.")
 
 
 def _block_rect(block: OutputBlock):
-    import fitz
+    import pymupdf as fitz
 
     bbox = block.attrs.get("bbox")
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
@@ -195,7 +186,7 @@ def _page_operations(ctx: ExportContext) -> dict[int, list[OutputBlock]]:
 
 def export_pdf_inplace(ctx: ExportContext) -> bytes:
     try:
-        import fitz
+        import pymupdf as fitz
     except Exception as exc:  # pragma: no cover
         raise ExporterError("PDF export requires PyMuPDF.") from exc
     if ctx.source_bytes is None:
@@ -211,16 +202,14 @@ def export_pdf_inplace(ctx: ExportContext) -> bytes:
         done_blocks = [
             block for block in ctx.blocks if block.status == "done" and block.translatable
         ]
-        located = [block for block in done_blocks if "bbox" in block.attrs and not block.attrs.get("ocr")]
-        if done_blocks and not located:
-            if all(block.attrs.get("ocr") for block in done_blocks):
-                # Image-only pages are left untouched; the parser already warns
-                # that this PDF has no extractable text to replace.
-                return ctx.source_bytes
-            raise ExporterError("This PDF does not contain source locations for translated blocks.")
+        if any(block.attrs.get("ocr") or int(block.attrs.get("rotation", 0) or 0) != 0
+               or _block_rect(block) is None for block in done_blocks):
+            raise ExporterError("Some translated PDF blocks cannot be safely placed in the original layout.")
+        if len(done_blocks) != sum(len(blocks) for blocks in pages.values()):
+            raise ExporterError("Some translated PDF blocks have no valid page location.")
         for page_index, blocks in pages.items():
             if page_index < 0 or page_index >= document.page_count:
-                continue
+                raise ExporterError("A translated block has an invalid PDF page location.")
             page = document.load_page(page_index)
             operations: list[tuple[OutputBlock, object, str]] = []
             for block in blocks:
@@ -232,13 +221,15 @@ def export_pdf_inplace(ctx: ExportContext) -> bytes:
                         boxes = cell_bboxes[row_index] if row_index < len(cell_bboxes) else []
                         for column_index, value in enumerate(values):
                             if column_index >= len(boxes) or not boxes[column_index]:
+                                if str(value).strip():
+                                    raise ExporterError("A translated table cell has no PDF location.")
                                 continue
                             try:
                                 rect = fitz.Rect(*(float(v) for v in boxes[column_index]))
-                            except Exception:
-                                continue
+                            except Exception as exc:
+                                raise ExporterError("A translated table cell has an invalid PDF location.") from exc
                             if not rect.is_valid or rect.is_empty:
-                                continue
+                                raise ExporterError("A translated table cell has an invalid PDF location.")
                             page.add_redact_annot(rect, fill=False)
                             operations.append((block, rect, str(value)))
                     continue

@@ -21,16 +21,18 @@ import type {
   SetupState,
   SidebarTab,
 } from './types';
-import { api, batchEventsUrl, jobEventsUrl, PREF_DEFAULTS } from './lib/api';
+import { api, ApiError, batchEventsUrl, jobEventsUrl, PREF_DEFAULTS } from './lib/api';
 import { SAMPLE_MARKDOWN } from './lib/sample';
 import {
   clearActiveBatchId,
   loadGlossary,
   loadActiveBatchId,
+  loadActiveJobId,
   loadPrefs,
   readStoredTheme,
   saveGlossary,
   saveActiveBatchId,
+  saveActiveJobId,
   savePrefs,
   storeTheme,
 } from './lib/storage';
@@ -178,6 +180,7 @@ export default function App() {
   const [prefs, setPrefs] = useState<Prefs>({ ...PREF_DEFAULTS });
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('history');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [readerFocused, setReaderFocused] = useState(false);
   const [isDesktop, setIsDesktop] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches,
   );
@@ -228,11 +231,14 @@ export default function App() {
   const lastSeqRef = useRef(0);
   const connectStreamRef = useRef<(id: string, after?: number) => void>(() => undefined);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const saveErrorRef = useRef<{ id: string; error: unknown } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const viewRevisionRef = useRef(0);
   const parsingRef = useRef(false);
   const pasteBusyRef = useRef(false);
   const sampleBusyRef = useRef(false);
+  const restoredJobRef = useRef(false);
   const batchRef = useRef<BatchSummary | null>(null);
   const batchResultsRef = useRef<Record<string, HistoryRecord>>({});
   const batchResultLoadingRef = useRef<Set<string>>(new Set());
@@ -258,6 +264,7 @@ export default function App() {
 
   const setJob = useCallback((id: string | null) => {
     jobIdRef.current = id;
+    saveActiveJobId(id);
     setJobIdState(id);
   }, []);
 
@@ -418,8 +425,11 @@ export default function App() {
   const syncBatchFromServer = useCallback(
     async (id: string) => {
       try {
+        const runId = batchRef.current?.run_id;
+        const sequence = batchLastSeqRef.current;
         const summary = await api.getBatch(id);
-        if (batchRef.current?.batch_id !== id) return;
+        if (batchRef.current?.batch_id !== id || batchRef.current.run_id !== runId ||
+            batchLastSeqRef.current !== sequence) return;
         applyBatch(summary);
         if (summary.status !== 'running') closeBatchStream();
       } catch {
@@ -495,7 +505,6 @@ export default function App() {
         return;
       }
       batchStreamClosedRef.current = false;
-      batchReconnectAttemptsRef.current = 0;
       batchLastSeqRef.current = after;
       batchStreamRef.current = source;
 
@@ -567,10 +576,11 @@ export default function App() {
     const savedId = loadActiveBatchId();
     if (!savedId) return;
     let cancelled = false;
+    const revision = viewRevisionRef.current;
     void (async () => {
       try {
         const summary = await api.getBatch(savedId);
-        if (cancelled) return;
+        if (cancelled || viewRevisionRef.current !== revision) return;
         applyBatch(summary);
         setBatchViewItemId(null);
         if (summary.status === 'running') {
@@ -579,7 +589,7 @@ export default function App() {
           connectBatchStreamRef.current(savedId, 0);
         }
       } catch {
-        if (!cancelled) clearActiveBatchId();
+        if (!cancelled && viewRevisionRef.current === revision && loadActiveBatchId() === savedId) clearActiveBatchId();
       }
     })();
     return () => {
@@ -596,7 +606,7 @@ export default function App() {
       return (
         !item ||
         !item.history_id ||
-        (item.state !== 'completed' && item.state !== 'failed')
+        (item.state !== 'completed' && item.state !== 'failed' && item.state !== 'cancelled')
       );
     });
     if (staleIds.length) {
@@ -608,23 +618,25 @@ export default function App() {
     }
     for (const item of batch.documents) {
       if (!item.history_id) continue;
-      if (item.state !== 'completed' && item.state !== 'failed') continue;
+      if (item.state !== 'completed' && item.state !== 'failed' && item.state !== 'cancelled') continue;
       if (batchResultsRef.current[item.item_id]) continue;
-      if (batchResultLoadingRef.current.has(item.item_id)) continue;
-      batchResultLoadingRef.current.add(item.item_id);
+      const runId = batch.run_id;
+      const loadingKey = `${batchId}:${runId}:${item.item_id}`;
+      if (batchResultLoadingRef.current.has(loadingKey)) continue;
+      batchResultLoadingRef.current.add(loadingKey);
       const historyId = item.history_id;
       const itemId = item.item_id;
       void api
         .getHistory(historyId)
         .then((record) => {
-          if (batchRef.current?.batch_id !== batchId) return;
+          if (batchRef.current?.batch_id !== batchId || batchRef.current.run_id !== runId) return;
           const currentItem = batchRef.current.documents.find(
             (entry) => entry.item_id === itemId,
           );
           if (
             !currentItem ||
             currentItem.history_id !== historyId ||
-            (currentItem.state !== 'completed' && currentItem.state !== 'failed')
+            (currentItem.state !== 'completed' && currentItem.state !== 'failed' && currentItem.state !== 'cancelled')
           ) {
             return;
           }
@@ -634,7 +646,7 @@ export default function App() {
           // A missing history record is reflected by the queue error state.
         })
         .finally(() => {
-          batchResultLoadingRef.current.delete(itemId);
+          batchResultLoadingRef.current.delete(loadingKey);
         });
     }
   }, [applyBatchResults, batch]);
@@ -686,7 +698,7 @@ export default function App() {
           }));
           setBlocks((previous) =>
             previous.map((block, index) =>
-              indexSet.has(index) && block.status !== 'done' && block.status !== 'kept'
+              indexSet.has(index) && block.status !== 'done' && block.status !== 'kept' && block.status !== 'error'
                 ? { ...block, status: 'translating', error: null }
                 : block,
             ),
@@ -832,7 +844,6 @@ export default function App() {
         return;
       }
       streamClosedRef.current = false;
-      reconnectAttemptsRef.current = 0;
       lastSeqRef.current = after;
       streamRef.current = source;
 
@@ -899,6 +910,7 @@ export default function App() {
 
   const installDocument = useCallback(
     (nextDocument: ParsedDocument) => {
+      viewRevisionRef.current += 1;
       closeStream();
       clearBatchState();
       setPendingFiles([]);
@@ -919,6 +931,7 @@ export default function App() {
     async (file: File) => {
       if (parsingRef.current) return;
       parsingRef.current = true;
+      const revision = viewRevisionRef.current;
       setReadingFile({
         name: file.name || 'Uploaded document',
         size: file.size,
@@ -926,6 +939,7 @@ export default function App() {
       });
       try {
         const nextDocument = await api.parseFile(file);
+        if (viewRevisionRef.current !== revision) return;
         installDocument(nextDocument);
         const detected = nextDocument.detected_language
           ? languageName(nextDocument.detected_language, catalog?.languages || [])
@@ -956,6 +970,10 @@ export default function App() {
   const handleFiles = useCallback(
     (files: File[]) => {
       if (!files.length) return;
+      if (starting || batchStarting || parsingRef.current || pasteBusyRef.current || sampleBusyRef.current) {
+        toast({ kind: 'info', title: 'Wait for the current document to finish opening.' });
+        return;
+      }
       if (batchRef.current?.status === 'running') {
         toast({
           kind: 'info',
@@ -965,6 +983,7 @@ export default function App() {
         return;
       }
       if (shouldQueueFiles(pendingFiles.length, files.length)) {
+        viewRevisionRef.current += 1;
         if (batchRef.current) clearBatchState();
         const additions = files.map((file) => queuedFileFromFile(file));
         setPendingFiles((previous) => [...previous, ...additions]);
@@ -972,16 +991,18 @@ export default function App() {
       }
       void handleSingleFile(files[0]);
     },
-    [clearBatchState, handleSingleFile, pendingFiles.length, toast],
+    [batchStarting, clearBatchState, handleSingleFile, pendingFiles.length, starting, toast],
   );
 
   const handlePasteParse = useCallback(
     async (text: string, hint: 'auto' | 'txt' | 'md'): Promise<boolean> => {
       if (pasteBusyRef.current) return false;
       pasteBusyRef.current = true;
+      const revision = viewRevisionRef.current;
       setPasteBusy(true);
       try {
         const nextDocument = await api.parseText(text, hint);
+        if (viewRevisionRef.current !== revision) return false;
         installDocument(nextDocument);
         setPasteOpen(false);
         const detected = nextDocument.detected_language
@@ -1013,9 +1034,11 @@ export default function App() {
   const handleSample = useCallback(async () => {
     if (sampleBusyRef.current) return;
     sampleBusyRef.current = true;
+    const revision = viewRevisionRef.current;
     setSampleLoading(true);
     try {
       const nextDocument = await api.parseText(SAMPLE_MARKDOWN, 'md');
+      if (viewRevisionRef.current !== revision) return;
       installDocument(nextDocument);
       toast({
         kind: 'success',
@@ -1031,6 +1054,7 @@ export default function App() {
   }, [installDocument, toast]);
 
   const handleNewTranslation = useCallback(() => {
+    viewRevisionRef.current += 1;
     const reset = newTranslationSession(jobIdRef.current, jobStatus);
     const wasBatchRunning = batchRef.current?.status === 'running';
     closeStream();
@@ -1047,6 +1071,7 @@ export default function App() {
     setSidebarOpen(false);
     setCameraOpen(false);
     setPasteOpen(false);
+    setReadingFile(null);
     if (reset.backgroundJobId) {
       toast({
         kind: 'info',
@@ -1169,6 +1194,7 @@ export default function App() {
       return;
     }
     setStarting(true);
+    const revision = viewRevisionRef.current;
     try {
       const summary = await api.createJob(currentDoc, {
         provider: activeProvider.id,
@@ -1178,6 +1204,11 @@ export default function App() {
         style: prefs.style,
         glossary: glossary.map((term) => ({ ...term })),
       });
+      if (viewRevisionRef.current !== revision) {
+        void refreshHistory();
+        toast({ kind: 'info', title: 'Translation started in the background', description: 'Open it from Recent translations.' });
+        return;
+      }
       closeStream();
       setJob(summary.job_id);
       setJobStatus('running');
@@ -1265,6 +1296,7 @@ export default function App() {
       return;
     }
     setBatchStarting(true);
+    const revision = viewRevisionRef.current;
     try {
       const summary = await api.createBatch(
         pendingFiles.map((queued) => queued.file),
@@ -1277,6 +1309,11 @@ export default function App() {
           glossary: glossary.map((term) => ({ ...term })),
         },
       );
+      if (viewRevisionRef.current !== revision) {
+        void refreshHistory();
+        toast({ kind: 'info', title: 'Queue started in the background', description: 'Open it from Recent translations.' });
+        return;
+      }
       closeStream();
       setJob(null);
       applyDoc(null);
@@ -1346,6 +1383,12 @@ export default function App() {
     }
   }, [cancelling, syncFromHistory, toast]);
 
+  const waitForEdits = useCallback(async () => {
+    const id = jobIdRef.current;
+    await saveQueueRef.current;
+    if (saveErrorRef.current?.id === id) throw new Error('Some edits could not be saved. Edit the affected block and try again.');
+  }, []);
+
   const handleRetry = useCallback(
     async (indices?: number[]) => {
       const id = jobIdRef.current;
@@ -1365,16 +1408,21 @@ export default function App() {
         return;
       }
       setRetrying(true);
-      const targetSet = new Set(targetIndices);
-      setBlocks((previous) =>
-        previous.map((block, index) =>
-          targetSet.has(index) && currentDoc.blocks[index]
-            ? resetOutputBlock(block, currentDoc.blocks[index])
-            : block,
-        ),
-      );
+      let reset = false;
       try {
+        await waitForEdits();
+        if (jobIdRef.current !== id) return;
+        reset = true;
+        const targetSet = new Set(targetIndices);
+        setBlocks((previous) =>
+          previous.map((block, index) =>
+            targetSet.has(index) && currentDoc.blocks[index]
+              ? resetOutputBlock(block, currentDoc.blocks[index])
+              : block,
+          ),
+        );
         const summary = await api.retryJob(id, indices && indices.length ? indices : undefined);
+        if (jobIdRef.current !== id) return;
         closeStream();
         setJobStatus('running');
         setJobError(null);
@@ -1390,12 +1438,12 @@ export default function App() {
         void refreshHistory();
       } catch (error) {
         toast({ kind: 'error', title: 'Could not retry the translation', description: errorMessage(error) });
-        void syncFromHistory(id);
+        if (reset) void syncFromHistory(id);
       } finally {
         setRetrying(false);
       }
     },
-    [closeStream, connectStream, jobStatus, refreshHistory, retrying, setBlocks, syncFromHistory, toast],
+    [closeStream, connectStream, jobStatus, refreshHistory, retrying, setBlocks, syncFromHistory, toast, waitForEdits],
   );
 
   const handleRetryAll = useCallback(() => {
@@ -1413,9 +1461,10 @@ export default function App() {
     const current = batchRef.current;
     if (!current || batchCancelling) return;
     setBatchCancelling(true);
+    const sequence = batchLastSeqRef.current;
     try {
       const summary = await api.cancelBatch(current.batch_id);
-      if (batchRef.current?.batch_id === current.batch_id) applyBatch(summary);
+      if (batchRef.current?.batch_id === current.batch_id && batchLastSeqRef.current === sequence) applyBatch(summary);
     } catch (error) {
       toast({
         kind: 'error',
@@ -1431,9 +1480,10 @@ export default function App() {
     async (itemId: string) => {
       const current = batchRef.current;
       if (!current) return;
+      const sequence = batchLastSeqRef.current;
       try {
         const summary = await api.cancelBatchItem(current.batch_id, itemId);
-        if (batchRef.current?.batch_id === current.batch_id) applyBatch(summary);
+        if (batchRef.current?.batch_id === current.batch_id && batchLastSeqRef.current === sequence) applyBatch(summary);
       } catch (error) {
         toast({
           kind: 'error',
@@ -1454,6 +1504,13 @@ export default function App() {
         const summary = await run(current.batch_id);
         if (batchRef.current?.batch_id !== current.batch_id) return;
         closeBatchStream();
+        applyBatchResults((previous) => {
+          const next = { ...previous };
+          for (const item of current.documents) {
+            if (item.state === 'failed' || item.state === 'cancelled') delete next[item.item_id];
+          }
+          return next;
+        });
         applyBatch(summary);
         batchLastSeqRef.current = 0;
         batchReconnectAttemptsRef.current = 0;
@@ -1472,6 +1529,7 @@ export default function App() {
     },
     [
       applyBatch,
+      applyBatchResults,
       batchRetrying,
       closeBatchStream,
       connectBatchStream,
@@ -1502,6 +1560,7 @@ export default function App() {
       saveQueueRef.current = saveQueueRef.current.then(async () => {
         try {
           const saved = await api.patchHistory(id, { output_blocks: next });
+          if (saveErrorRef.current?.id === id) saveErrorRef.current = null;
           if (jobIdRef.current === id) {
             setHistoryItems((items) =>
               items.map((item) =>
@@ -1513,6 +1572,7 @@ export default function App() {
             void refreshHistory();
           }
         } catch (error) {
+          saveErrorRef.current = { id, error };
           if (jobIdRef.current === id) {
             toast({
               kind: 'error',
@@ -1560,12 +1620,16 @@ export default function App() {
   const handleOpenHistory = useCallback(
     async (id: string) => {
       if (openingId) return;
+      const revision = ++viewRevisionRef.current;
       setOpeningId(id);
       try {
+        await saveQueueRef.current;
         const record: HistoryRecord = await api.getHistory(id);
+        if (viewRevisionRef.current !== revision) return;
         clearBatchState();
         setPendingFiles([]);
         closeStream();
+        if (saveErrorRef.current?.id === id) saveErrorRef.current = null;
         setJob(record.id);
         applyDoc(record.document);
         setBlocks(record.output_blocks);
@@ -1597,6 +1661,9 @@ export default function App() {
           connectStream(record.id, 0);
         }
       } catch (error) {
+        if (error instanceof ApiError && error.status === 404 && loadActiveJobId() === id) {
+          saveActiveJobId(null);
+        }
         toast({
           kind: 'error',
           title: 'Could not open that translation',
@@ -1619,6 +1686,50 @@ export default function App() {
       toast,
     ],
   );
+
+  const handleOpenBatchHistory = useCallback(async (id: string) => {
+    if (openingId) return;
+    if (batchRef.current?.batch_id === id) {
+      setBatchViewItemId(null);
+      setSidebarOpen(false);
+      return;
+    }
+    const revision = ++viewRevisionRef.current;
+    setOpeningId(id);
+    try {
+      const summary = await api.getBatch(id);
+      if (viewRevisionRef.current !== revision) return;
+      closeStream();
+      clearBatchState();
+      setJob(null);
+      applyDoc(null);
+      setBlocks([]);
+      setJobStatus('idle');
+      setJobError(null);
+      setOutputTargetLanguage(null);
+      setProgress({ ...EMPTY_PROGRESS });
+      setPendingFiles([]);
+      applyBatch(summary);
+      saveActiveBatchId(id);
+      setSidebarOpen(false);
+      if (summary.status === 'running') {
+        batchLastSeqRef.current = 0;
+        batchReconnectAttemptsRef.current = 0;
+        connectBatchStream(id, 0);
+      }
+    } catch (error) {
+      toast({ kind: 'error', title: 'Could not reopen the document queue', description: errorMessage(error) });
+    } finally {
+      setOpeningId(null);
+    }
+  }, [applyBatch, applyDoc, clearBatchState, closeStream, connectBatchStream, openingId, setBlocks, setJob, toast]);
+
+  useEffect(() => {
+    if (!appReady || restoredJobRef.current || loadActiveBatchId()) return;
+    restoredJobRef.current = true;
+    const savedId = loadActiveJobId();
+    if (savedId && !docRef.current && !batchRef.current) void handleOpenHistory(savedId);
+  }, [appReady, handleOpenHistory]);
 
   const confirmDelete = useCallback(async () => {
     const target = deleteTarget;
@@ -1711,6 +1822,7 @@ export default function App() {
     activeId: jobId,
     openingId,
     onOpen: (id: string) => void handleOpenHistory(id),
+    onOpenBatch: (id: string) => void handleOpenBatchHistory(id),
     onRequestDelete: (item: HistoryItem) => setDeleteTarget(item),
   };
   /* ---------------------------------------------------------------- */
@@ -1724,7 +1836,7 @@ export default function App() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
-      <Header
+      {!readerFocused && <Header
         providers={providers}
         theme={theme}
         onToggleTheme={() => setTheme((value) => (value === 'dark' ? 'light' : 'dark'))}
@@ -1732,10 +1844,10 @@ export default function App() {
         onOpenProviders={openProviders}
         onNewTranslation={handleNewTranslation}
         onDropFiles={handleFiles}
-      />
+      />}
 
       <div className="relative flex min-h-0 flex-1">
-        {isDesktop ? (
+        {isDesktop && !readerFocused ? (
           <div className="flex min-h-0 shrink-0">
             <Sidebar
               tab={sidebarTab}
@@ -1773,6 +1885,7 @@ export default function App() {
           ) : batch ? (
             <Workspace
               batch={batch}
+              onReadingModeChange={setReaderFocused}
               results={batchResults}
               viewItemId={batchViewItemId}
               onSelectItem={setBatchViewItemId}
@@ -1789,6 +1902,7 @@ export default function App() {
           ) : doc ? (
             <Workspace
               key={docSession}
+              onReadingModeChange={setReaderFocused}
               doc={doc}
               catalog={catalog}
               prefs={prefs}
@@ -1810,6 +1924,7 @@ export default function App() {
               onRetryBlock={handleRetryBlock}
               onEditText={handleEditText}
               onEditRows={handleEditRows}
+              onBeforeExport={waitForEdits}
               onOpenProviders={openProviders}
               onOpenGlossary={openGlossary}
               onNewTranslation={handleNewTranslation}
@@ -1835,7 +1950,7 @@ export default function App() {
               size={readingFile.size}
               kind={readingFile.kind}
             />
-          ) : batchStarting ? (
+          ) : batchStarting && pendingFiles.length > 0 ? (
             <ReadingOverlay
               filename={
                 pendingFiles.length > 1
@@ -1852,7 +1967,7 @@ export default function App() {
           ) : null}
         </main>
 
-        {sidebarOpen && !isDesktop ? (
+        {sidebarOpen && !isDesktop && !readerFocused ? (
           <div className="fixed inset-0 z-50 flex">
             <button
               type="button"

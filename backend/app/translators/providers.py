@@ -9,6 +9,8 @@ import os
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
@@ -24,6 +26,10 @@ class ProviderError(Exception):
         self.message = message
         self.retryable = retryable
         self.status = status
+
+
+class ProviderCapacityError(ProviderError):
+    """The input or output exceeded the model context window."""
 
 
 class ProviderConfigError(ProviderError):
@@ -721,6 +727,16 @@ def _error_from_response(provider: ProviderPreset, response: httpx.Response, key
             retryable=False,
             status=status,
         )
+    if status == 413 or (status == 400 and any(
+        marker in detail.lower() for marker in (
+            "context_length_exceeded", "context length", "context window",
+            "maximum context", "too many tokens",
+        )
+    )):
+        return ProviderCapacityError(
+            f"{provider.name} rejected a request that exceeded the model context window.{suffix}",
+            status=status,
+        )
     if status == 429:
         return ProviderError(
             f"{provider.name} rate-limited the request (HTTP 429). Try again shortly or choose another model.{suffix}",
@@ -735,7 +751,7 @@ def _error_from_response(provider: ProviderPreset, response: httpx.Response, key
         )
     return ProviderError(
         f"{provider.name} rejected the request (HTTP {status}).{suffix}",
-        retryable=False,
+        retryable=status in _RETRY_STATUS,
         status=status,
     )
 
@@ -778,16 +794,24 @@ async def _request_with_retries(
             if not error.retryable:
                 raise error
             last_error = error
-            if response.status_code == 429:
-                retry_after = response.headers.get("retry-after")
+            retry_after = response.headers.get("retry-after")
+            if response.status_code == 429 or retry_after:
                 delay: float | None = None
                 if retry_after:
                     try:
-                        delay = min(15.0, max(0.0, float(retry_after)))
+                        delay = float(retry_after)
                     except ValueError:
-                        delay = None
+                        try:
+                            due = parsedate_to_datetime(retry_after)
+                            if due.tzinfo is None:
+                                due = due.replace(tzinfo=timezone.utc)
+                            delay = (due - datetime.now(timezone.utc)).total_seconds()
+                        except (TypeError, ValueError, OverflowError):
+                            pass
                 if attempt + 1 < attempts:
-                    await asyncio.sleep(delay if delay is not None else 1.0 + attempt)
+                    if delay is None or not math.isfinite(delay):
+                        delay = 1.0 * (2**attempt)
+                    await asyncio.sleep(min(60.0, max(0.0, delay)))
                     continue
         if attempt + 1 < attempts:
             await asyncio.sleep(min(8.0, 1.0 * (2**attempt)))
@@ -957,7 +981,7 @@ async def chat_completion(
     if finish_reason == "length":
         if allow_incomplete:
             return content
-        raise ProviderError(
+        raise ProviderCapacityError(
             f"{provider.name} cut the response off because it hit the model's output limit. "
             "Reduce the chunk size in settings or choose a model with a larger output window.",
             retryable=True,

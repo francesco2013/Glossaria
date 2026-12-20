@@ -1,7 +1,9 @@
+import { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ChevronDown,
   CircleSlash,
   FileText,
   Image as ImageIcon,
@@ -229,25 +231,42 @@ export function BatchQueuePanel({
   cancelling,
   retrying,
 }: BatchQueuePanelProps) {
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const closeOutside = (event: PointerEvent) => {
+      const details = detailsRef.current;
+      if (details?.open && !details.contains(event.target as Node)) details.open = false;
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, []);
   const running = batch.status === 'running';
   const total = batch.total_documents;
-  const current = Math.min(
-    total,
-    Math.max(
-      batch.current_index || 0,
-      batch.completed_documents + batch.failed_documents + batch.cancelled_documents + (running ? 1 : 0),
-    ),
-  );
+  const active = batch.documents.find((item) => item.state === 'parsing' || item.state === 'translating');
+  const current = active?.position || batch.current_index || batch.documents.find((item) => item.state === 'queued')?.position || 1;
   const percent = overallBatchProgress(batch);
   const retryable = batch.failed_documents + batch.cancelled_documents;
-  const failedItems = batch.documents.filter((item) => item.state === 'failed');
+
 
   return (
-    <section
-      className="border-b border-border/70 bg-panel/25 px-3 py-3 md:px-5 md:py-3.5"
-      data-testid="batch-queue"
-      aria-label="Document queue"
-    >
+    <details ref={detailsRef} className="group relative z-20 shrink-0 border-b border-border/70 bg-panel/25" data-testid="batch-queue"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && detailsRef.current?.open) {
+          detailsRef.current.open = false;
+          detailsRef.current.querySelector('summary')?.focus();
+          event.stopPropagation();
+        }
+      }}>
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-xs md:px-5" aria-label="Queue details">
+        {running ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" /> : retryable ? <AlertTriangle className="h-4 w-4 shrink-0 text-warning" /> : <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />}
+        <span className="min-w-0 flex-1 truncate font-medium text-ink" aria-live="polite">
+          {batch.completed_documents}/{total} completed{batch.failed_documents ? ` · ${batch.failed_documents} failed` : ''}{batch.cancelled_documents ? ` · ${batch.cancelled_documents} cancelled` : ''}{running ? ` · ${percent}%` : ''}
+        </span>
+        <span className="shrink-0 text-muted">Details</span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-muted group-open:rotate-180" />
+      </summary>
+      <div className="absolute inset-x-0 top-full max-h-[55dvh] overflow-y-auto border-b border-border bg-panel px-3 py-3 shadow-lift md:px-5" aria-label="Document queue">
+      <p className="mb-2 break-all text-[11px] text-muted">{batch.provider}{batch.model ? ` · ${batch.model}` : ''}</p>
       <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
         <div className="min-w-[220px] flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -290,7 +309,7 @@ export function BatchQueuePanel({
               />
             ) : null}
           </div>
-          {batch.error ? (
+          {batch.error && !batch.documents.some((item) => item.error === batch.error) ? (
             <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-warning" title={batch.error}>
               {batch.error}
             </p>
@@ -311,30 +330,13 @@ export function BatchQueuePanel({
         </div>
       </div>
 
-      {failedItems.length ? (
-        <div
-          className="mt-2.5 flex items-start gap-2 rounded-lg border border-danger/20 bg-danger/[0.055] px-3 py-2"
-          data-testid="batch-errors"
-        >
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
-          <div className="min-w-0 flex-1 space-y-0.5">
-            {failedItems.map((item) => (
-              <p key={item.item_id} className="break-words text-[11px] leading-relaxed text-danger/90">
-                <span className="font-medium">{item.title || item.filename || `Document ${item.position}`}:</span>{' '}
-                {item.error || 'The document could not be translated.'}
-              </p>
-            ))}
-          </div>
-        </div>
-      ) : null}
-
       <ul
-        className="mt-3 grid max-h-56 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2 xl:grid-cols-3"
+        className="mt-3 grid gap-1.5 pr-0.5 sm:grid-cols-2 xl:grid-cols-3"
         aria-label="Documents in queue"
       >
         {batch.documents.map((item) => {
           const active = viewItemId === item.item_id;
-          const canView = Boolean(item.history_id) && (item.state === 'completed' || item.state === 'failed');
+          const canView = Boolean(item.history_id) && (item.state === 'completed' || item.state === 'failed' || item.state === 'cancelled');
           const cancelable = item.state === 'queued' || item.state === 'parsing' || item.state === 'translating';
           const retryableItem = item.state === 'failed' || item.state === 'cancelled';
           return (
@@ -353,7 +355,10 @@ export function BatchQueuePanel({
                   type="button"
                   className="flex min-w-0 flex-1 items-center gap-2 text-left disabled:cursor-default"
                   onClick={() => {
-                    if (canView) onSelectItem(item.item_id === viewItemId ? null : item.item_id);
+                    if (canView) {
+                      onSelectItem(item.item_id === viewItemId ? null : item.item_id);
+                      if (detailsRef.current) detailsRef.current.open = false;
+                    }
                   }}
                   disabled={!canView}
                   title={canView ? `Inspect ${item.title || item.filename || 'document'}` : `${item.title || item.filename || 'Document'} · ${STATE_LABELS[item.state]}`}
@@ -390,7 +395,7 @@ export function BatchQueuePanel({
                 {cancelable ? (
                   <button
                     type="button"
-                    className="icon-btn-sm shrink-0"
+                    className="icon-btn shrink-0 min-h-10"
                     onClick={() => onCancelItem(item.item_id)}
                     aria-label={`Cancel ${item.title || item.filename || 'document'}`}
                     title="Cancel this document"
@@ -400,7 +405,7 @@ export function BatchQueuePanel({
                 ) : retryableItem && !running ? (
                   <button
                     type="button"
-                    className="icon-btn-sm shrink-0"
+                    className="icon-btn shrink-0 min-h-10"
                     onClick={() => onRetryItem(item.item_id)}
                     disabled={retrying}
                     aria-label={`Retry ${item.title || item.filename || 'document'}`}
@@ -414,6 +419,7 @@ export function BatchQueuePanel({
           );
         })}
       </ul>
-    </section>
+      </div>
+    </details>
   );
 }

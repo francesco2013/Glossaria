@@ -679,3 +679,33 @@ def test_test_connection_reports_a_missing_model_as_failed(monkeypatch):
     assert result["ok"] is False
     assert "404" in result["message"]
     assert SECRET not in json.dumps(result)
+
+
+def test_provider_context_limit_can_be_recovered_by_the_translation_engine(monkeypatch):
+    from app.translators.providers import ProviderCapacityError
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(400, json={"error": {"message": "maximum context length exceeded"}})
+
+    _install_transport(monkeypatch, handler)
+    with pytest.raises(ProviderCapacityError):
+        asyncio.run(chat_completion(effective_deepseek(), [{"role": "user", "content": "hi"}]))
+    assert len(calls) == 1
+
+
+def test_transient_http_timeout_and_backpressure_are_retried(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(408, headers={"Retry-After": "0"})
+        if len(calls) == 2:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Bonjour"}, "finish_reason": "stop"}]})
+
+    _install_transport(monkeypatch, handler)
+    assert asyncio.run(chat_completion(effective_local(), [{"role": "user", "content": "Hello"}])) == "Bonjour"
+    assert len(calls) == 3

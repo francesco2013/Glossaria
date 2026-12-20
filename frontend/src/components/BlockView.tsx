@@ -61,7 +61,7 @@ function EditableText({
 
   useLayoutEffect(() => {
     const element = ref.current;
-    if (!element) return;
+    if (!editable || !element) return;
     if (document.activeElement === element) return;
     if (element.innerText !== value) {
       element.innerText = value;
@@ -69,6 +69,10 @@ function EditableText({
   }, [value, editable]);
 
   const Tag = as as 'div';
+
+  if (!editable) {
+    return <Tag dir={dir} className={cn('doc-edit whitespace-pre-wrap break-words', className)}>{value}</Tag>;
+  }
 
   return (
     <Tag
@@ -560,16 +564,12 @@ function BlockFailure({
           <p className={cn('text-[12px] font-medium', isError ? 'text-danger' : 'text-ink')}>{title}</p>
           <p className="mt-0.5 break-words text-[11.5px] leading-relaxed text-muted">{description}</p>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-xs shrink-0"
-          onClick={onRetry}
-          disabled={!canRetry}
-          title={canRetry ? 'Translate this block again' : 'Available when the current run stops'}
-        >
-          <RotateCcw className="h-3 w-3" />
-          Retry
-        </button>
+        {canRetry ? (
+          <button type="button" className="btn btn-secondary btn-xs shrink-0" onClick={onRetry} title="Translate this block again">
+            <RotateCcw className="h-3 w-3" />
+            Retry
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -637,7 +637,7 @@ function BlockViewInner({
       ) : null}
 
       {hasCopy ? (
-        <div className="absolute right-1.5 top-2 z-10 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+        <div className="block-copy absolute right-1.5 top-2 z-10 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
           <CopyButton
             text={copyValue}
             label={side === 'target' ? 'Copy translated block' : 'Copy original block'}
@@ -647,7 +647,7 @@ function BlockViewInner({
         </div>
       ) : null}
 
-      <div className={cn('min-w-0', hasCopy && 'pr-7')}>
+      <div className={cn('block-content min-w-0', hasCopy && 'pr-7')}>
         <BlockMeta block={block} />
         {showAsPending ? (
           <SkeletonBlock block={block} status={status as 'pending' | 'translating'} seed={index} />

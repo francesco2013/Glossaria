@@ -45,14 +45,14 @@ export function Header({
   return (
     <header
       className={cn(
-        'relative z-30 flex h-14 shrink-0 items-center gap-3 border-b border-border/75 bg-canvas/80 px-3 backdrop-blur-xl transition-shadow md:h-16 md:px-5',
+        'relative z-30 flex h-14 shrink-0 items-center gap-1.5 border-b border-border/75 bg-canvas/80 px-3 backdrop-blur-xl transition-shadow md:h-16 md:px-5',
         dropActive && 'ring-2 ring-inset ring-accent/40',
       )}
       {...dropProps}
     >
       <button
         type="button"
-        className="icon-btn lg:hidden"
+        className="icon-btn shrink-0 lg:hidden"
         onClick={onToggleSidebar}
         aria-label="Open sidebar"
         title="History, glossary, and providers"
@@ -69,7 +69,7 @@ export function Header({
       >
         <BrandMark />
         <div className="min-w-0">
-          <div className="font-display text-[22px] font-medium leading-none tracking-[-0.015em] text-ink transition-colors group-hover:text-accent md:text-[25px]">
+          <div className="font-display truncate text-[19px] font-medium leading-none tracking-[-0.015em] text-ink transition-colors group-hover:text-accent md:text-[25px]">
             Glossaria
           </div>
           <div className="mt-1 hidden text-[9px] font-semibold uppercase tracking-[0.24em] text-faint md:block">
@@ -78,7 +78,7 @@ export function Header({
         </div>
       </button>
 
-      <div className="ml-auto flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex min-w-0 items-center gap-1">
         <button
           type="button"
           onClick={onOpenProviders}
@@ -96,14 +96,14 @@ export function Header({
           <span className="hidden text-[9.5px] font-semibold uppercase tracking-[0.16em] text-faint sm:inline">
             Provider
           </span>
-          <span className="max-w-[92px] truncate text-[12px] font-medium text-ink md:max-w-none">
+          <span className="max-w-[80px] min-w-0 truncate text-[12px] font-medium text-ink md:max-w-none">
             {active ? active.name : 'Loading'}
           </span>
           <span className="hidden max-w-[150px] truncate font-mono text-[10px] text-faint lg:inline">
             {active ? active.model : ''}
           </span>
           {active && !configured ? (
-            <span className="rounded-full bg-warning/10 px-1.5 py-0.5 text-[9.5px] font-medium text-warning">
+            <span className="hidden sm:inline rounded-full bg-warning/10 px-1.5 py-0.5 text-[9.5px] font-medium text-warning">
               key needed
             </span>
           ) : null}
@@ -112,7 +112,7 @@ export function Header({
 
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn shrink-0"
           onClick={onToggleTheme}
           aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}

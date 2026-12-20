@@ -219,7 +219,7 @@ Interactive FastAPI docs are available at `/docs` while the server is running. T
 | **Images & camera** `.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tif`, `.tiff`, `.gif` + mobile capture | Local OCR paragraphs and an OCR-accuracy note |
 | **Exports** | Original format by default: `.docx`, `.odt`, `.pptx`, `.pdf`, `.epub`, `.md`, `.txt`, `.html`, `.json`, `.yaml`, `.po`, `.rtf`, `.srt`, `.vtt`, `.xlsx`, `.csv`, and images |
 
-The default export uses the original document format and reconstructs from the retained source file. Use the chevron in **Export** to choose another format. Partial translations can be exported at any time; unfinished blocks keep their original text. PDF exports warn when image-only scanned pages or rotated text were left in place.
+The default export uses the original document format and reconstructs from the retained source file. Use the chevron in **Export** to choose another format. Partial translations can be exported at any time; unfinished blocks keep their original text. PDF exports rebuild a readable translated layout when scanned pages, rotated text, or text that cannot fit safely in the original layout would otherwise be omitted. The export notice indicates when the page layout may differ.
 
 ## Good to Know
 

@@ -10,7 +10,7 @@ block metadata, outside the translatable text, so chunking cannot alter them.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 from app.models import Block, TranslationSettings
 
@@ -27,6 +27,7 @@ class Unit:
     key_hint: str | None = None
     row_start: int = 0
     row_end: int = 0
+    separator: str = ""
 
     @property
     def is_table(self) -> bool:
@@ -65,11 +66,7 @@ class Chunk:
 
     def __post_init__(self) -> None:
         if not self.block_indices:
-            seen: list[int] = []
-            for unit in self.units:
-                if unit.block_index not in seen:
-                    seen.append(unit.block_index)
-            self.block_indices = seen
+            self.block_indices = list(dict.fromkeys(unit.block_index for unit in self.units))
 
     def char_count(self) -> int:
         return sum(unit.size() for unit in self.units)
@@ -138,9 +135,7 @@ def build_all_units(blocks: list[Block], max_chars: int) -> list[Unit]:
     """Create ordered translation units; indices refer to positions in ``blocks``."""
     units: list[Unit] = []
     for block_index, block in enumerate(blocks):
-        if not block.translatable:
-            continue
-        if block.type == "code":
+        if not needs_translation(block):
             continue
         if block.type == "table":
             table_units = _split_table_block(block, max_chars)
@@ -151,20 +146,38 @@ def build_all_units(blocks: list[Block], max_chars: int) -> list[Unit]:
         text = block.text or ""
         if not text.strip():
             continue
-        units.append(
-            Unit(
-                unit_id=block.id,
-                block_index=block_index,
-                kind=block.type,
-                text=text,
-                key_hint=block.key_path if block.type == "key_value" else None,
+        # PDF extraction sometimes produces page-sized paragraphs. Split at
+        # whitespace when possible and retain the separator for reassembly.
+        parts: list[tuple[str, str]] = []
+        remaining = text
+        while len(remaining) > max_chars:
+            boundary = max(remaining.rfind(" ", 0, max_chars + 1),
+                           remaining.rfind("\n", 0, max_chars + 1),
+                           remaining.rfind("\t", 0, max_chars + 1))
+            if boundary <= 0:
+                boundary = max_chars
+            end = boundary
+            while end < len(remaining) and remaining[end].isspace():
+                end += 1
+            if end == len(remaining):
+                break
+            parts.append((remaining[:boundary], remaining[boundary:end]))
+            remaining = remaining[end:]
+        parts.append((remaining, ""))
+        for index, (part, separator) in enumerate(parts):
+            units.append(
+                Unit(
+                    unit_id=block.id if len(parts) == 1 else f"{block.id}#p{index}",
+                    block_index=block_index,
+                    kind=block.type,
+                    text=part,
+                    key_hint=block.key_path if block.type == "key_value" else None,
+                    part_index=index,
+                    part_count=len(parts),
+                    separator=separator,
+                )
             )
-        )
     return units
-
-
-def _flatten_units(units: Iterable[Unit]) -> str:
-    return "\n".join(unit.context_text() for unit in units if unit.context_text().strip())
 
 
 def _group_units(
@@ -182,7 +195,9 @@ def _group_units(
     current_size = 0
     for unit in selected:
         size = unit.size()
-        if current and current_size + size > max_chars:
+        # Short localization strings have per-unit JSON overhead even when
+        # their source texts are tiny.
+        if current and (current_size + size > max_chars or len(current) >= 32):
             groups.append(current)
             current = []
             current_size = 0
@@ -190,15 +205,28 @@ def _group_units(
         current_size += size
     if current:
         groups.append(current)
+    # Build bounded context by walking neighbouring units only as far as needed.
+    context = [unit.context_text() for unit in all_units] if context_chars else []
+
+    def nearby(start: int, step: int) -> str:
+        pieces: list[str] = []
+        size = 0
+        while 0 <= start < len(context) and size < context_chars:
+            piece = context[start]
+            if piece.strip():
+                pieces.append(piece[-context_chars:] if step < 0 else piece[:context_chars])
+                size += len(piece) + 1
+            start += step
+        if step < 0:
+            return "\n".join(reversed(pieces))[-context_chars:]
+        return "\n".join(pieces)[:context_chars]
+
     chunks: list[Chunk] = []
     for index, group in enumerate(groups):
         first_pos = position.get(group[0].unit_id, 0)
         last_pos = position.get(group[-1].unit_id, len(all_units) - 1)
-        before = _flatten_units(all_units[:first_pos]) if context_chars > 0 else ""
-        after = _flatten_units(all_units[last_pos + 1 :]) if context_chars > 0 else ""
-        if context_chars > 0:
-            before = before[-context_chars:]
-            after = after[:context_chars]
+        before = nearby(first_pos - 1, -1) if context_chars else ""
+        after = nearby(last_pos + 1, 1) if context_chars else ""
         chunks.append(
             Chunk(
                 index=index,

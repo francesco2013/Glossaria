@@ -1,4 +1,4 @@
-import { Clock3, History, Search, Trash2, X } from 'lucide-react';
+import { Clock3, History, Layers, Search, Trash2, X } from 'lucide-react';
 import type { HistoryItem, Language } from '../types';
 import { cn, formatNumber, languageName, relativeTime } from '../lib/utils';
 import { FormatBadge, Spinner, StatusPill } from './ui';
@@ -13,6 +13,7 @@ interface HistoryPanelProps {
   activeId: string | null;
   openingId: string | null;
   onOpen: (id: string) => void;
+  onOpenBatch?: (batchId: string) => void;
   onRequestDelete: (item: HistoryItem) => void;
 }
 
@@ -26,6 +27,7 @@ export function HistoryPanel({
   activeId,
   openingId,
   onOpen,
+  onOpenBatch,
   onRequestDelete,
 }: HistoryPanelProps) {
   return (
@@ -106,8 +108,10 @@ export function HistoryPanel({
           </div>
         ) : (
           <ul className="flex flex-col gap-2">
-            {items.map((item) => {
+            {items.map((item, index) => {
               const selected = item.id === activeId;
+              const batchId = item.batch_id;
+              const showBatch = batchId && onOpenBatch && !items.slice(0, index).some((entry) => entry.batch_id === batchId);
               return (
                 <li key={item.id} className="group relative">
                   <button
@@ -150,6 +154,11 @@ export function HistoryPanel({
                       <span className="text-[10px] text-faint">{formatNumber(item.word_count)} words</span>
                     </div>
                   </button>
+                  {showBatch && <button type="button"
+                    className="mt-1 flex min-h-8 items-center gap-1.5 px-2 text-[11px] font-medium text-accent hover:underline"
+                    disabled={openingId === batchId} onClick={() => onOpenBatch(batchId)}>
+                    <Layers className="h-3.5 w-3.5" /> Open document queue
+                  </button>}
                   <button
                     type="button"
                     onClick={(event) => {

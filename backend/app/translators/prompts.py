@@ -170,6 +170,8 @@ _FENCE_RE = re.compile(r"^```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```\s*$", re.DOTALL)
 
 def _strip_fences(raw: str) -> str:
     text = (raw or "").strip().lstrip("\ufeff")
+    # Some reasoning models include their scratchpad in the content field.
+    text = re.sub(r"^<think>.*?</think>\s*", "", text, flags=re.DOTALL).strip()
     match = _FENCE_RE.match(text)
     if match:
         return match.group(1).strip()
@@ -180,19 +182,42 @@ def _strip_fences(raw: str) -> str:
     return text
 
 
-def _load_json(raw: str) -> Any:
+def _load_json(raw: str, *, allow_partial: bool = False) -> Any:
     text = _strip_fences(raw)
     try:
         return json.loads(text)
     except json.JSONDecodeError:
         pass
+    if allow_partial:
+        # A response can hit an output limit mid-array. Retain the fully
+        # decoded entries before the cut and let the engine retry the rest.
+        match = re.search(r'"(?:translations|units|results)"\s*:\s*\[', text)
+        start = match.end() if match else (1 if text.startswith("[") else None)
+        if start is not None:
+            entries = []
+            decoder = json.JSONDecoder()
+            while start < len(text):
+                tail = text[start:].lstrip()
+                start += len(text[start:]) - len(tail)
+                try:
+                    entry, end = decoder.raw_decode(text, start)
+                except json.JSONDecodeError:
+                    break
+                entries.append(entry)
+                start = end
+                tail = text[start:].lstrip()
+                if not tail.startswith(","):
+                    break
+                start += len(text[start:]) - len(tail) + 1
+            if entries:
+                return {"translations": entries}
     # Tolerate leading/trailing commentary by decoding the first JSON object/array.
     decoder = json.JSONDecoder()
     for index, char in enumerate(text):
         if char not in "[{":
             continue
         try:
-            value, _end = decoder.raw_decode(text[index:])
+            value, _end = decoder.raw_decode(text, index)
             return value
         except json.JSONDecodeError:
             continue
@@ -224,11 +249,14 @@ def _normalize_rows(value: Any, unit: Unit) -> list[list[str]]:
             f"The model returned table data in the wrong shape for unit '{unit.unit_id}'. "
             "Retry this block."
         )
+    if any(cell is not None and not isinstance(cell, (str, int, float, bool))
+           for row in value for cell in row):
+        raise TranslationFormatError(f"The model returned an invalid table cell for '{unit.unit_id}'.")
     rows = [["" if cell is None else str(cell) for cell in row] for row in value]
     expected_rows = len(unit.rows or [])
     expected_cols = len((unit.rows or [[]])[0]) if expected_rows else 0
     got_cols = len(rows[0]) if rows else 0
-    if len(rows) != expected_rows or any(len(row) != expected_cols for row in rows):
+    if len(rows) != expected_rows or any(len(row) != len(source) for row, source in zip(rows, unit.rows or [])):
         raise TranslationFormatError(
             f"The model changed the shape of table unit '{unit.unit_id}': expected "
             f"{expected_rows}×{expected_cols}, got {len(rows)}×{got_cols}. Retry this block."
@@ -236,28 +264,38 @@ def _normalize_rows(value: Any, unit: Unit) -> list[list[str]]:
     return rows
 
 
-def parse_translations(raw: str, units: list[Unit]) -> dict[str, dict[str, Any]]:
+def parse_translations(raw: str, units: list[Unit], *, allow_partial: bool = False) -> dict[str, dict[str, Any]]:
     """Parse model JSON into {unit_id: {"text": ...} | {"rows": ...}}."""
-    data = _load_json(raw)
+    data = _load_json(raw, allow_partial=allow_partial)
     expected_ids = [unit.unit_id for unit in units]
     mapping: dict[str, Any] = {}
+    duplicates: set[str] = set()
+
+    def remember(identifier: str, entry: Any) -> None:
+        if identifier in duplicates:
+            return
+        if identifier in mapping:
+            mapping.pop(identifier)
+            duplicates.add(identifier)
+        else:
+            mapping[identifier] = entry
 
     if isinstance(data, dict):
         if isinstance(data.get("translations"), list):
             entries = data["translations"]
             for entry in entries:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                    mapping[entry["id"]] = entry
+                    remember(entry["id"], entry)
                 elif isinstance(entry, list) and len(entry) == 2 and isinstance(entry[0], str):
-                    mapping[entry[0]] = entry[1]
+                    remember(entry[0], entry[1])
         elif isinstance(data.get("units"), list):
             for entry in data["units"]:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                    mapping[entry["id"]] = entry
+                    remember(entry["id"], entry)
         elif isinstance(data.get("results"), list):
             for entry in data["results"]:
                 if isinstance(entry, dict) and isinstance(entry.get("id"), str):
-                    mapping[entry["id"]] = entry
+                    remember(entry["id"], entry)
         elif len(units) == 1 and ("text" in data or "rows" in data or "translation" in data):
             mapping[expected_ids[0]] = data
         elif data and all(isinstance(key, str) for key in data.keys()):
@@ -268,7 +306,7 @@ def parse_translations(raw: str, units: list[Unit]) -> dict[str, dict[str, Any]]
     elif isinstance(data, list):
         if data and all(isinstance(entry, dict) and isinstance(entry.get("id"), str) for entry in data):
             for entry in data:
-                mapping[entry["id"]] = entry
+                remember(entry["id"], entry)
         elif len(data) == len(units) and all(isinstance(entry, str) for entry in data):
             # Positional list of strings; only safe when every unit is a text unit.
             if any(unit.is_table for unit in units):
@@ -296,25 +334,31 @@ def parse_translations(raw: str, units: list[Unit]) -> dict[str, dict[str, Any]]
             continue
         entry = mapping[unit.unit_id]
         if isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] != unit.unit_id:
-            # mapping keys and embedded ids disagree; prefer the expected unit id
-            entry = {**entry, "id": unit.unit_id}
+            missing.append(unit.unit_id)
+            continue
         found, value = _entry_value(entry, unit)
         if not found:
             missing.append(unit.unit_id)
             continue
-        if unit.is_table:
-            results[unit.unit_id] = {"rows": _normalize_rows(value, unit)}
-        else:
-            if not isinstance(value, str):
-                # A single number might come back as a bare JSON number; convert it safely.
+        try:
+            if unit.is_table:
+                rows = _normalize_rows(value, unit)
+                if any(source.strip() and not cell.strip()
+                       for row, original in zip(rows, unit.rows or [])
+                       for cell, source in zip(row, original)):
+                    raise TranslationFormatError(f"Empty translated table cell in '{unit.unit_id}'.")
+                results[unit.unit_id] = {"rows": rows}
+            else:
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     value = str(value)
-                else:
-                    raise TranslationFormatError(
-                        f"The model returned non-text content for unit '{unit.unit_id}'. Retry this block."
-                    )
-            results[unit.unit_id] = {"text": value}
-    if missing:
+                if not isinstance(value, str) or (unit.text and unit.text.strip() and not value.strip()):
+                    raise TranslationFormatError(f"Invalid or empty translation for '{unit.unit_id}'.")
+                results[unit.unit_id] = {"text": value}
+        except TranslationFormatError:
+            if not allow_partial:
+                raise
+            missing.append(unit.unit_id)
+    if missing and not allow_partial:
         preview = ", ".join(missing[:6]) + ("…" if len(missing) > 6 else "")
         raise TranslationFormatError(
             f"The model's reply omitted {len(missing)} unit(s): {preview}. Retry this block."

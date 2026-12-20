@@ -113,7 +113,7 @@ export function MobileWorkspaceHeader({
   return (
     <div
       className={cn(
-        'shrink-0 border-b border-border/70 bg-panel/35 backdrop-blur-sm transition-shadow md:hidden',
+        'relative z-20 shrink-0 border-b border-border/70 bg-panel/35 transition-shadow md:hidden',
         dropActive && 'ring-2 ring-inset ring-accent/40',
       )}
       data-testid="mobile-workspace-header"
@@ -133,7 +133,7 @@ export function MobileWorkspaceHeader({
           aria-controls="mobile-workspace-settings"
           aria-label={`Translation settings: ${languageSummaryLabel}`}
           className={cn(
-            'inline-flex min-h-11 min-w-0 max-w-[150px] shrink-0 items-center gap-1 rounded-xl border px-2 text-[10.5px] font-medium transition-colors',
+            'inline-flex min-h-11 min-w-0 max-w-[40%] shrink-0 items-center gap-1 rounded-xl border px-2 text-[10.5px] font-medium transition-colors',
             settingsOpen
               ? 'border-accent/50 bg-accent/10 text-accent'
               : 'border-border bg-panel/70 text-ink hover:border-accent/40',
@@ -163,7 +163,7 @@ export function MobileWorkspaceHeader({
         <div
           id="mobile-workspace-settings"
           data-testid="mobile-settings-panel"
-          className="border-t border-border/70 bg-panel/55 px-3 py-3"
+          className="absolute inset-x-0 top-full max-h-[55dvh] overflow-y-auto border-b border-border bg-panel px-3 py-3 shadow-lift"
         >
           <div className="grid gap-2.5">
             <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">

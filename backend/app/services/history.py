@@ -11,9 +11,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter
+
 from app.config import get_database_path
 from app.models import OutputBlock, ParsedDocument, TranslationSettings
 from app.parsers.base import document_text
+
+_OUTPUT_BLOCKS = TypeAdapter(list[OutputBlock])
 
 
 def utc_now() -> str:
@@ -236,9 +240,9 @@ class HistoryStore:
                         document.metadata.page_count,
                         source_text,
                         translated_text,
-                        json.dumps(document.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
-                        json.dumps(settings.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
-                        json.dumps([b.model_dump(mode="json") for b in output_blocks], ensure_ascii=False, separators=(",", ":")),
+                        document.model_dump_json(),
+                        settings.model_dump_json(),
+                        _OUTPUT_BLOCKS.dump_json(output_blocks).decode("utf-8"),
                         batch_id,
                         batch_index,
                     ),
@@ -303,7 +307,7 @@ class HistoryStore:
             connection = self._connect()
             try:
                 row = connection.execute(
-                    "SELECT id, translated_text FROM translations WHERE id = ?", (record_id,)
+                    "SELECT id FROM translations WHERE id = ?", (record_id,)
                 ).fetchone()
                 if row is None:
                     return False
@@ -312,11 +316,7 @@ class HistoryStore:
                 if output_blocks is not None:
                     updates.append("output_blocks_json = ?")
                     params.append(
-                        json.dumps(
-                            [b.model_dump(mode="json") for b in output_blocks],
-                            ensure_ascii=False,
-                            separators=(",", ":"),
-                        )
+                        _OUTPUT_BLOCKS.dump_json(output_blocks).decode("utf-8")
                     )
                     updates.append("translated_text = ?")
                     params.append(translated_text_from_blocks(output_blocks))
@@ -384,7 +384,7 @@ class HistoryStore:
                         error,
                         now,
                         now,
-                        json.dumps(settings.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")),
+                        settings.model_dump_json(),
                         json.dumps(documents, ensure_ascii=False, separators=(",", ":")),
                     ),
                 )
@@ -469,6 +469,22 @@ class HistoryStore:
             "documents": documents if isinstance(documents, list) else [],
         }
 
+    def retained_batch_sources(self) -> set[str]:
+        """Source tokens referenced by queues whose original is still staged."""
+        with self._lock:
+            connection = self._connect()
+            try:
+                rows = connection.execute("SELECT documents_json FROM batches").fetchall()
+            finally:
+                connection.close()
+        retained: set[str] = set()
+        for row in rows:
+            documents = json.loads(row["documents_json"])
+            for item in documents:
+                if item.get("source_id") and not item.get("history_id"):
+                    retained.add(item["source_id"])
+        return retained
+
     def mark_interrupted_batches(self) -> int:
         """Mark queues left running by a crash as cancelled after a restart."""
         with self._lock:
@@ -492,12 +508,32 @@ class HistoryStore:
                         ):
                             item["state"] = "cancelled"
                             item["error"] = "The queue was interrupted by a server restart."
+                            job_id = item.get("history_id") or item.get("job_id")
+                            if job_id:
+                                job = connection.execute(
+                                    "SELECT status, error, output_blocks_json FROM translations WHERE id = ?",
+                                    (job_id,),
+                                ).fetchone()
+                                if job:
+                                    if job["status"] == "completed":
+                                        item["state"], item["error"] = "completed", None
+                                    elif job["status"] in ("partial", "error"):
+                                        item["state"], item["error"] = "failed", job["error"]
+                                    try:
+                                        output = json.loads(job["output_blocks_json"])
+                                        item["translated_blocks"] = sum(block["status"] == "done" for block in output)
+                                    except (TypeError, KeyError, ValueError):
+                                        pass
+                    completed = bool(documents) and all(
+                        isinstance(item, dict) and item.get("state") == "completed"
+                        for item in documents
+                    )
                     connection.execute(
                         "UPDATE batches SET status = ?, error = ?, documents_json = ?, updated_at = ? "
                         "WHERE id = ?",
                         (
-                            "cancelled",
-                            "The queue was interrupted by a server restart. Retry failed documents to continue.",
+                            "completed" if completed else "cancelled",
+                            None if completed else "The queue was interrupted by a server restart. Retry failed documents to continue.",
                             json.dumps(documents, ensure_ascii=False, separators=(",", ":")),
                             utc_now(),
                             row["id"],
@@ -530,22 +566,18 @@ class HistoryStore:
                             ),
                         )
                         continue
-                    changed = False
                     for block in blocks:
                         if block.status in ("pending", "translating"):
                             block.status = "cancelled"
                             block.error = "Interrupted by a server restart."
-                            changed = True
+                    completed = all(block.status in ("done", "kept") for block in blocks)
                     connection.execute(
-                        "UPDATE translations SET status = 'cancelled', error = ?, "
+                        "UPDATE translations SET status = ?, error = ?, "
                         "output_blocks_json = ?, updated_at = ? WHERE id = ?",
                         (
-                            "The translation was interrupted by a server restart. Retry unfinished blocks to continue.",
-                            json.dumps(
-                                [b.model_dump(mode="json") for b in blocks],
-                                ensure_ascii=False,
-                                separators=(",", ":"),
-                            ),
+                            "completed" if completed else "cancelled",
+                            None if completed else "The translation was interrupted by a server restart. Retry unfinished blocks to continue.",
+                            _OUTPUT_BLOCKS.dump_json(blocks).decode("utf-8"),
                             utc_now(),
                             row["id"],
                         ),

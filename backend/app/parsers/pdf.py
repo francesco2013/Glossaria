@@ -519,7 +519,7 @@ def _ocr_page(page: Any, page_no: int, warnings: list[str]) -> list[Block]:
 @register_parser("pdf")
 def parse_pdf(data: bytes, filename: str | None) -> RawParse:
     try:
-        import fitz  # PyMuPDF
+        import pymupdf as fitz
     except Exception as exc:  # pragma: no cover
         raise ParserError("PDF parsing requires the PyMuPDF package.") from exc
     try:

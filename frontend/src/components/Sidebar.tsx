@@ -28,6 +28,7 @@ interface SidebarProps {
     activeId: string | null;
     openingId: string | null;
     onOpen: (id: string) => void;
+    onOpenBatch?: (batchId: string) => void;
     onRequestDelete: (item: HistoryItem) => void;
   };
   languages: Language[];
@@ -129,6 +130,7 @@ export function Sidebar({
             activeId={history.activeId}
             openingId={history.openingId}
             onOpen={history.onOpen}
+            onOpenBatch={history.onOpenBatch}
             onRequestDelete={history.onRequestDelete}
           />
         ) : null}

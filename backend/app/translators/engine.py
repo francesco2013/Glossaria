@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+
+import httpx
 from typing import Any, Awaitable, Callable
 
 from app.models import Block, OutputBlock, TranslationSettings
@@ -15,9 +17,11 @@ from app.translators.prompts import (
 from app.translators.providers import (
     EffectiveProvider,
     ProviderAuthError,
+    ProviderCapacityError,
     ProviderConfigError,
     ProviderError,
     chat_completion,
+    _make_client,
 )
 
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
@@ -33,6 +37,8 @@ class FatalTranslationError(Exception):
 
 
 def _is_fatal(exc: Exception) -> bool:
+    if isinstance(exc, ProviderCapacityError):
+        return False
     if isinstance(exc, (ProviderAuthError, ProviderConfigError)):
         return True
     if isinstance(exc, ProviderError) and exc.status in (400, 402, 404, 405):
@@ -60,6 +66,7 @@ class TranslationEngine:
         self.emit = emit
         self.on_progress = on_progress
         self._table_parts: dict[int, dict[int, list[list[str]]]] = {}
+        self._text_parts: dict[int, dict[int, str]] = {}
         self._chunk_count = 0
 
     def _mark_blocks(self, block_indices: list[int], status: str, error: str | None = None) -> None:
@@ -95,6 +102,10 @@ class TranslationEngine:
     async def run(self, chunks: list[Chunk]) -> None:
         """Translate all chunks. Per-chunk failures are recorded and skipped; fatal ones raise."""
         self._chunk_count = len(chunks)
+        async with _make_client(240.0, provider=self.effective.preset, env=self.effective.env) as client:
+            await self._run_chunks(chunks, client)
+
+    async def _run_chunks(self, chunks: list[Chunk], client: httpx.AsyncClient) -> None:
         for chunk in chunks:
             await self.emit(
                 {
@@ -112,49 +123,17 @@ class TranslationEngine:
                 if not needs_translation(self.blocks[index]):
                     continue
                 block = self.output[index]
-                if block.status in ("done",):
+                if block.status in ("done", "error"):
                     continue
                 block.status = "translating"
                 block.error = None
 
-            messages = build_messages(
-                chunk,
-                self.settings,
-                detected_source=self.detected_language,
-            )
-            try:
-                raw = await chat_completion(
-                    self.effective,
-                    messages,
-                    timeout=240.0,
-                    max_tokens=None,
-                    attempts=3,
-                )
-                results = parse_translations(raw, chunk.units)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - converted into structured user-facing errors
-                if isinstance(exc, (ProviderError,)):
-                    message = exc.message
-                elif isinstance(exc, TranslationFormatError):
-                    message = str(exc)
-                else:
-                    message = f"Unexpected translation error: {type(exc).__name__}: {exc}"
-                if _is_fatal(exc):
-                    await self._fail_blocks(chunk, message)
-                    await self.on_progress()
-                    raise FatalTranslationError(message) from exc
-                await self._fail_blocks(chunk, message)
-                await self.emit(
-                    {
-                        "type": "chunk_error",
-                        "chunk_index": chunk.index,
-                        "block_indices": chunk.block_indices,
-                        "error": message,
-                    }
-                )
-                await self.on_progress()
-                continue
+            results, failures = await self._translate_units(chunk, client)
+            failed_indices: set[int] = set()
+            for unit, message in failures:
+                if unit.block_index not in failed_indices:
+                    failed_indices.add(unit.block_index)
+                    await self._fail_blocks(Chunk(chunk.index, [unit]), message)
 
             table_blocks_in_chunk: dict[int, int] = {}
             for unit in chunk.units:
@@ -167,7 +146,15 @@ class TranslationEngine:
                     table_blocks_in_chunk[unit.block_index] = unit.part_count
                     continue
                 block = self.output[unit.block_index]
-                block.text = result.get("text", "")
+                translated = result.get("text", "")
+                if unit.part_count > 1:
+                    parts = self._text_parts.setdefault(unit.block_index, {})
+                    parts[unit.part_index] = translated + unit.separator
+                    if len(parts) != unit.part_count:
+                        continue
+                    translated = "".join(parts[index] for index in range(unit.part_count))
+                    del self._text_parts[unit.block_index]
+                block.text = translated
                 block.status = "done"
                 block.error = None
                 await self.emit(
@@ -186,6 +173,7 @@ class TranslationEngine:
                     merged.extend(parts.get(part_index, []))
                 block = self.output[block_index]
                 block.rows = merged
+                del self._table_parts[block_index]
                 block.status = "done"
                 block.error = None
                 await self.emit(
@@ -204,3 +192,47 @@ class TranslationEngine:
                     "block_indices": chunk.block_indices,
                 }
             )
+
+    async def _translate_units(
+        self, chunk: Chunk, client: httpx.AsyncClient, *, recovery: bool = False
+    ) -> tuple[dict[str, dict[str, Any]], list[tuple[Unit, str]]]:
+        """Keep valid replies and isolate omitted/malformed units with bounded retries."""
+        try:
+            raw = await chat_completion(
+                self.effective,
+                build_messages(chunk, self.settings, detected_source=self.detected_language),
+                timeout=240.0,
+                max_tokens=None,
+                attempts=3,
+                client=client,
+                allow_incomplete=True,
+            )
+            results = parse_translations(raw, chunk.units, allow_partial=True)
+            missing = [unit for unit in chunk.units if unit.unit_id not in results]
+            message = "The model omitted or returned invalid translations for these units."
+        except asyncio.CancelledError:
+            raise
+        except (ProviderError, TranslationFormatError) as exc:
+            message = exc.message if isinstance(exc, ProviderError) else str(exc)
+            if _is_fatal(exc):
+                raise FatalTranslationError(message) from exc
+            results = {}
+            missing = chunk.units
+            # A transport/rate-limit failure has already been retried by the provider.
+            if isinstance(exc, ProviderError) and not isinstance(exc, ProviderCapacityError):
+                return results, [(unit, message) for unit in missing]
+        if not missing:
+            return results, []
+        if recovery and len(missing) == 1:
+            return results, [(missing[0], message)]
+        failures = []
+        # Halve malformed batches so one difficult unit cannot discard its neighbours.
+        size = max(1, (len(missing) + 1) // 2)
+        for start in range(0, len(missing), size):
+            subset = missing[start:start + size]
+            recovered, errors = await self._translate_units(
+                Chunk(chunk.index, subset, chunk.context_before, chunk.context_after), client, recovery=True
+            )
+            results.update(recovered)
+            failures.extend(errors)
+        return results, failures

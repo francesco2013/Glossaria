@@ -50,7 +50,7 @@ _EXTENSIONS = {
 
 
 def _font_bytes(text: str, *, bold: bool = False, italic: bool = False) -> bytes | None:
-    import fitz
+    import pymupdf as fitz
 
     chars = {ord(char) for char in text if not char.isspace()}
     candidates: list[str] = []

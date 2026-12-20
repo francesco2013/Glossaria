@@ -307,11 +307,17 @@ def export_html(ctx: ExportContext) -> bytes:
 
 @register_exporter("pdf")
 def export_pdf(ctx: ExportContext) -> bytes:
+    if ctx.document.format == "pdf" and any(
+        marker in warning.lower()
+        for warning in ctx.document.warnings
+        for marker in ("ocr is unavailable", "ocr could not be completed", "no text could be recognized", "could not be read", "could not be fully parsed")
+    ):
+        ctx.notices.append("Some PDF pages could not be fully read. Review the document's parsing notes.")
     if ctx.source_bytes is not None and ctx.document.format == "pdf":
         try:
             return export_pdf_inplace(ctx)
         except ExporterError:
-            pass
+            ctx.notices.append("This PDF was rebuilt with a readable layout to include all translated text. The original page layout and graphics may differ.")
     try:
         from weasyprint import HTML
     except Exception as exc:  # pragma: no cover - optional system dependency

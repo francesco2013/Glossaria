@@ -232,7 +232,7 @@ def test_html_export_respects_rtl_target_languages():
 
 
 def test_pdf_export_generates_a_real_pdf_with_translated_text():
-    import fitz
+    import pymupdf as fitz
 
     doc, outputs = rich_translated()
     data, ext, media = export_document("pdf", doc, outputs, title="Test Document", target_language="fr")

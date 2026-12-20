@@ -34,13 +34,22 @@ export npm_config_update_notifier=false
 # ---------------------------------------------------------------------------
 # Backend environment
 # ---------------------------------------------------------------------------
-if [ ! -x "$ROOT/.venv/bin/python" ]; then
+PY="$ROOT/.venv/bin/python"
+# A distribution upgrade can replace /usr/bin/python3 while a venv still
+# contains packages compiled for the old Python minor version.
+if [ -d "$ROOT/.venv" ] && { [ ! -x "$PY" ] || ! "$PY" -m pip --version >/dev/null 2>&1; }; then
+  command -v python3 >/dev/null 2>&1 || fail "python3 was not found. Install Python before rebuilding the virtual environment."
+  mkdir -p "$ROOT/tmp/venv-backups"
+  BACKUP="$(mktemp -d "$ROOT/tmp/venv-backups/venv-XXXXXXXX")"
+  say "The existing virtual environment is unusable. Preserving it in $BACKUP/.venv"
+  mv "$ROOT/.venv" "$BACKUP/.venv"
+fi
+if [ ! -x "$PY" ]; then
   say "Creating Python virtual environment (.venv)…"
-  command -v python3 >/dev/null 2>&1 || fail "python3 was not found. Install Python 3.10+ first."
+  command -v python3 >/dev/null 2>&1 || fail "python3 was not found. Install Python first."
   python3 -m venv "$ROOT/.venv"
 fi
 
-PY="$ROOT/.venv/bin/python"
 REQ="$ROOT/backend/requirements.txt"
 STAMP="$ROOT/.venv/.glossaria-requirements.sha256"
 if [ ! -f "$REQ" ]; then

@@ -481,7 +481,7 @@ def test_pptx_parser_slides_tables_notes_and_media_warning():
 
 
 def _text_pdf() -> bytes:
-    import fitz
+    import pymupdf as fitz
 
     document = fitz.open()
     page = document.new_page()
@@ -518,7 +518,7 @@ def test_pdf_text_extraction_preserves_headings_and_paragraphs():
 
 
 def test_pdf_scanned_page_uses_ocr_fallback(monkeypatch):
-    import fitz
+    import pymupdf as fitz
 
     document = fitz.open()
     page = document.new_page()
@@ -541,7 +541,7 @@ def test_pdf_scanned_page_uses_ocr_fallback(monkeypatch):
 
 
 def test_pdf_ocr_unavailable_reports_clear_error(monkeypatch):
-    import fitz
+    import pymupdf as fitz
 
     document = fitz.open()
     page = document.new_page()

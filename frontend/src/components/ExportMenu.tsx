@@ -29,6 +29,7 @@ interface ExportMenuProps {
   formats: ExportFormat[];
   defaultFormatId: string;
   disabled: boolean;
+  beforeExport?: () => Promise<void>;
   disabledReason?: string;
   batch?: ExportBatch | null;
   defaultScope?: 'batch' | 'document';
@@ -36,6 +37,16 @@ interface ExportMenuProps {
 }
 
 type ExportScope = 'batch' | 'document';
+
+export function quickExportDocumentId(
+  documents: ExportBatchDocument[],
+  selectedItemId: string | null,
+): string {
+  const available = documents.filter((doc) => Boolean(doc.jobId));
+  return selectedItemId
+    ? available.find((doc) => doc.itemId === selectedItemId)?.itemId || ''
+    : available[0]?.itemId || '';
+}
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -59,6 +70,7 @@ export function ExportMenu({
   formats,
   defaultFormatId,
   disabled,
+  beforeExport,
   disabledReason,
   batch = null,
   defaultScope = 'batch',
@@ -87,15 +99,16 @@ export function ExportMenu({
     [batch],
   );
 
-  useEffect(() => {
-    if (!open) return;
-    setScope(batch ? defaultScope : 'document');
-    setSelectedDocId(
-      selectedItemId ||
-        batch?.documents.find((doc) => doc.jobId)?.itemId ||
-        '',
-    );
-  }, [open, batch, defaultScope, selectedItemId]);
+  const defaultDocId = quickExportDocumentId(exportableDocuments, selectedItemId);
+  const quickScope = batch ? defaultScope : 'document';
+
+  function toggleMenu() {
+    if (!open) {
+      setScope(quickScope);
+      setSelectedDocId(defaultDocId || exportableDocuments[0]?.itemId || '');
+    }
+    setOpen(!open);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -113,21 +126,22 @@ export function ExportMenu({
     };
   }, [open]);
 
-  async function handleExport(formatId: string) {
+  async function handleExport(formatId: string, exportScope: ExportScope, documentId: string) {
     setOpen(false);
     if (disabled || busyFormat) return;
     setBusyFormat(formatId);
     try {
+      await beforeExport?.();
       let result: { blob: Blob; filename: string; notice?: string };
-      if (batch && scope === 'batch') {
+      if (batch && exportScope === 'batch') {
         result = await api.exportDocument({
           format: formatId,
           batch_id: batch.id,
           title: batch.title,
           target_language: batch.targetLanguage || undefined,
         });
-      } else if (batch && scope === 'document') {
-        const chosen = exportableDocuments.find((doc) => doc.itemId === selectedDocId) || exportableDocuments[0];
+      } else if (batch && exportScope === 'document') {
+        const chosen = exportableDocuments.find((doc) => doc.itemId === documentId);
         if (!chosen?.jobId) {
           throw new Error('Choose a completed document to export.');
         }
@@ -179,9 +193,9 @@ export function ExportMenu({
   if (!defaultFormat) return null;
 
   const scopedDisabled = batch
-    ? scope === 'batch'
+    ? quickScope === 'batch'
       ? completedCount === 0
-      : exportableDocuments.length === 0
+      : !defaultDocId
     : false;
   const effectiveDisabled = disabled || scopedDisabled;
 
@@ -195,7 +209,7 @@ export function ExportMenu({
         <button
           type="button"
           className="btn btn-primary btn-sm min-h-11 rounded-r-none pr-3 md:min-h-0"
-          onClick={() => handleExport(defaultFormat.id)}
+          onClick={() => handleExport(defaultFormat.id, quickScope, defaultDocId)}
           disabled={effectiveDisabled || Boolean(busyFormat)}
         >
           {busyFormat === defaultFormat.id ? (
@@ -209,7 +223,7 @@ export function ExportMenu({
         <button
           type="button"
           className="btn btn-primary btn-sm min-h-11 rounded-l-none border-l border-accentink/20 px-2 md:min-h-0"
-          onClick={() => setOpen((value) => !value)}
+          onClick={toggleMenu}
           disabled={disabled || Boolean(busyFormat)}
           aria-haspopup="menu"
           aria-expanded={open}
@@ -286,7 +300,8 @@ export function ExportMenu({
               type="button"
               role="menuitem"
               className="menu-item min-h-11 justify-between md:min-h-0"
-              onClick={() => handleExport(format.id)}
+              onClick={() => handleExport(format.id, scope, selectedDocId)}
+              disabled={scope === "batch" && Boolean(batch) && completedCount === 0}
             >
               <span className="flex min-w-0 items-center gap-2">
                 <span className="w-9 shrink-0 font-mono text-[9.5px] uppercase tracking-[0.05em] text-accent">

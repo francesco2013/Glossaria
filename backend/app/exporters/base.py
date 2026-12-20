@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import html
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from app.formats import EXPORT_FORMATS
@@ -30,6 +30,7 @@ class ExportContext:
     # can set these while producing bytes.
     output_extension: str | None = None
     output_media_type: str | None = None
+    notices: list[str] = field(default_factory=list)
 
 
 ExporterFunc = Callable[[ExportContext], bytes]
@@ -78,6 +79,7 @@ def export_document(
     title: str | None = None,
     target_language: str | None = None,
     source_bytes: bytes | None = None,
+    notices: list[str] | None = None,
 ) -> tuple[bytes, str, str]:
     """Validate structure and export. Returns (data, extension, media_type).
 
@@ -93,19 +95,22 @@ def export_document(
         raise ExporterError(
             "The translated block list does not match the original document. Reload the document and try again."
         )
+    resolved: list[OutputBlock] = []
     for source, output in zip(document.blocks, output_blocks):
         if source.id != output.id or source.type != output.type:
             raise ExporterError(
                 "The translated document structure does not match the original. Reload the document and try again."
             )
-    resolved: list[OutputBlock] = []
-    for source, output in zip(document.blocks, output_blocks):
-        data = source.model_dump(mode="json")
-        translated = output.status == "done"
-        if source.type == "table":
-            data["rows"] = output.rows if translated and output.rows is not None else source.rows
-        else:
-            data["text"] = output.text if translated else source.text
+        # Avoid serializing large source tables/text only to replace their
+        # contents with the translated values immediately afterwards.
+        data = source.model_dump(mode="json", exclude={"text", "rows"})
+        data["text"] = source.text
+        data["rows"] = source.rows
+        if output.status == "done":
+            if source.type == "table" and output.rows is not None:
+                data["rows"] = output.rows
+            elif source.type != "table":
+                data["text"] = output.text
         data["status"] = output.status
         data["error"] = output.error
         resolved.append(OutputBlock.model_validate(data))
@@ -116,6 +121,7 @@ def export_document(
         title=(title or document.title or "Translated document").strip()[:250],
         target_language=target_language or "",
         source_bytes=source_bytes,
+        notices=notices if notices is not None else [],
     )
     return (
         spec.func(ctx),

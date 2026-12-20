@@ -980,3 +980,55 @@ def test_batch_cancel_item_and_queue_endpoints(api_client: TestClient, monkeypat
         ).status_code
         == 404
     )
+
+
+def test_failed_queue_source_remains_available_after_staging_cleanup(api_client: TestClient):
+    import os
+    import time
+
+    batch_id = create_batch(api_client, [("broken.pdf", b"invalid PDF")])
+    assert read_batch_events(api_client, batch_id)[-1]["status"] == "error"
+    state = api_client.app.state
+    item = state.history.get_batch(batch_id)["documents"][0]
+    source_id = item["source_id"]
+    path = state.sources.staged_dir / source_id
+    old = time.time() - 172800
+    os.utime(path, (old, old))
+    unrelated = state.sources.stage(b"unclaimed upload")
+    os.utime(state.sources.staged_dir / unrelated, (old, old))
+    state.sources.cleanup_staging(retained=state.history.retained_batch_sources())
+    assert path.is_file()
+    assert not (state.sources.staged_dir / unrelated).exists()
+
+
+def test_job_events_can_restore_terminal_snapshot_from_history(api_client: TestClient):
+    document = parse_markdown(api_client, "# Saved title\n\nA paragraph.")
+    job = api_client.post("/api/jobs", json={"document": document, "settings": job_settings()}).json()
+    job_id = job["job_id"]
+    assert read_events(api_client, job_id)[-1]["status"] == "completed"
+    api_client.app.state.manager.jobs.pop(job_id)
+    response = api_client.get(f"/api/jobs/{job_id}/events?after=100")
+    assert response.status_code == 200
+    event = json.loads(response.text.split("data: ", 1)[1])
+    assert event["status"] == "completed"
+    assert len(event["block_updates"]) == len(document["blocks"])
+
+
+def test_restart_reconciles_queue_when_last_chunk_was_already_saved(api_client: TestClient):
+    batch_id = create_batch(api_client, [("complete.md", b"# Complete\n\nDone.")])
+    done = read_batch_events(api_client, batch_id)[-1]
+    job_id = done["summary"]["documents"][0]["history_id"]
+    state = api_client.app.state
+    history = state.history
+    # Simulate the crash window after a final chunk was committed but before
+    # terminal job and queue statuses reached their respective records.
+    history.update(job_id, status="running")
+    documents = history.get_batch(batch_id)["documents"]
+    documents[0]["state"] = "translating"
+    history.update_batch(batch_id, status="running", documents=documents)
+    history.mark_interrupted()
+    history.mark_interrupted_batches()
+    assert history.get(job_id)["status"] == "completed"
+    queue = history.get_batch(batch_id)
+    assert queue["status"] == "completed"
+    assert queue["documents"][0]["state"] == "completed"

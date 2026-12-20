@@ -93,3 +93,28 @@ test('the sidebar shows a labeled New translation action above recent translatio
   assert.ok(newTranslationAt >= 0, 'expected a labeled New translation button');
   assert.ok(recentAt > newTranslationAt, 'expected New translation above Recent translations');
 });
+
+test('active single-document history ID persists and clears independently of queue state', async () => {
+  const { loadActiveJobId, saveActiveJobId, loadActiveBatchId, saveActiveBatchId } = await vite.ssrLoadModule('/src/lib/storage.ts');
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const map = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => map.get(key) ?? null,
+      setItem: (key, value) => map.set(key, value),
+      removeItem: (key) => map.delete(key),
+    },
+  });
+  try {
+    saveActiveJobId('job');
+    saveActiveBatchId('batch');
+    assert.equal(loadActiveJobId(), 'job');
+    saveActiveJobId(null);
+    assert.equal(loadActiveJobId(), null);
+    assert.equal(loadActiveBatchId(), 'batch');
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
+});

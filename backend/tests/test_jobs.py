@@ -286,6 +286,8 @@ async def test_batch_continues_after_translation_failure_and_retries_failed_docu
     poison["on"] = False
     retried = manager.retry(batch.id)
     assert retried.status == "running"
+    assert retried.current_index == 2
+    assert retried.current_item_id == batch.items[1].id
     await manager.wait(batch.id, timeout=5.0)
     assert batch.status == "completed"
     assert [item.state for item in batch.items] == ["completed", "completed", "completed"]
@@ -374,3 +376,156 @@ async def test_batch_cancels_individual_item_and_rest_of_queue(tmp_path, monkeyp
     await manager.wait(batch.id, timeout=5.0)
     assert batch.status == "completed"
     assert [item.state for item in batch.items] == ["completed", "completed", "completed"]
+
+
+@pytest.mark.asyncio
+async def test_missing_unit_is_retried_without_retranslating_valid_neighbours(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    calls = []
+
+    async def fake_chat(effective, messages, **kwargs):
+        units = json.loads(messages[-1]["content"])["units"]
+        calls.append([unit["id"] for unit in units])
+        response = json.loads(translation_reply(messages))
+        if len(calls) == 1:
+            response["translations"].pop(1)
+        return json.dumps(response)
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    job = manager.create_job(CreateJobRequest(
+        document=markdown_doc("One paragraph.\n\nTwo paragraphs.\n\nThree paragraphs."),
+        settings=settings(),
+    ))
+    await manager.wait(job.id)
+    assert job.status == "completed"
+    assert len(calls) == 2
+    assert len(calls[0]) == 3
+    assert calls[1] == [calls[0][1]]
+    assert all(block.status == "done" for block in job.output_blocks)
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_worker_starts_is_persisted(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+
+    async def fake_chat(*args, **kwargs):
+        pytest.fail("A cancelled job must not contact the provider")
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    job = manager.create_job(CreateJobRequest(document=markdown_doc("Hello."), settings=settings()))
+    await manager.cancel(job.id)
+    await manager.wait(job.id)
+    assert job.status == "cancelled"
+    assert manager.history.get(job.id)["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_context_limit_recovers_by_splitting_chunk(tmp_path, monkeypatch):
+    from app.translators.providers import ProviderCapacityError
+
+    manager = make_manager(tmp_path)
+
+    async def fake_chat(effective, messages, **kwargs):
+        units = json.loads(messages[-1]["content"])["units"]
+        if len(units) > 1:
+            raise ProviderCapacityError("Context window exceeded.", status=400)
+        return translation_reply(messages)
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    job = manager.create_job(CreateJobRequest(
+        document=markdown_doc("One paragraph.\n\nTwo paragraphs.\n\nThree paragraphs."),
+        settings=settings(),
+    ))
+    await manager.wait(job.id)
+    assert job.status == "completed"
+    assert all(block.status == "done" for block in job.output_blocks)
+
+
+@pytest.mark.asyncio
+async def test_long_text_parts_are_reassembled_as_one_block(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    sizes = []
+
+    async def echo(effective, messages, **kwargs):
+        units = json.loads(messages[-1]["content"])["units"]
+        sizes.extend(len(unit["text"]) for unit in units)
+        return json.dumps({"translations": units})
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", echo)
+    document = markdown_doc("Long PDF-like prose. " * 120)
+    job = manager.create_job(CreateJobRequest(document=document, settings=settings(chunk_chars=400)))
+    await manager.wait(job.id)
+    assert job.status == "completed"
+    assert len(sizes) > 1 and max(sizes) <= 400
+    assert len(job.output_blocks) == 1
+    assert job.output_blocks[0].text == document.blocks[0].text
+
+
+@pytest.mark.asyncio
+async def test_local_jobs_share_inference_backpressure(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    active = maximum = 0
+
+    async def fake_chat(effective, messages, **kwargs):
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        try:
+            await asyncio.sleep(0.03)
+            return translation_reply(messages)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    jobs = [
+        manager.create_job(CreateJobRequest(
+            document=markdown_doc(f"Document {index}."),
+            settings=settings(provider="custom"),
+        ))
+        for index in range(2)
+    ]
+    await asyncio.gather(*(manager.wait(job.id) for job in jobs))
+    assert maximum == 1
+    assert all(job.status == "completed" for job in jobs)
+
+
+@pytest.mark.asyncio
+async def test_truncated_reply_keeps_complete_entries_and_only_retries_missing_units(tmp_path, monkeypatch):
+    manager = make_manager(tmp_path)
+    calls = []
+
+    async def fake_chat(effective, messages, **kwargs):
+        units = json.loads(messages[-1]["content"])["units"]
+        calls.append([unit["id"] for unit in units])
+        response = json.loads(translation_reply(messages))
+        if len(calls) == 1:
+            first, second = response["translations"][:2]
+            # The output limit cut off the second object, after a valid first translation.
+            return '{"translations":[' + json.dumps(first) + ',{"id":' + json.dumps(second["id"]) + ',"text":"cut'
+        return json.dumps(response)
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    job = manager.create_job(CreateJobRequest(
+        document=markdown_doc("One paragraph.\n\nTwo paragraphs.\n\nThree paragraphs."),
+        settings=settings(),
+    ))
+    await manager.wait(job.id)
+    assert job.status == "completed"
+    assert calls[0] == ["b0", "b1", "b2"]
+    assert sorted(unit for call in calls[1:] for unit in call) == ["b1", "b2"]
+    assert all(block.text.startswith("FR:") for block in job.output_blocks)
+
+
+def test_partial_reply_rejects_duplicate_and_mismatched_unit_ids():
+    from app.translators.chunker import Unit
+    from app.translators.prompts import parse_translations
+
+    units = [Unit("b0", 0, "paragraph", text="Hello"), Unit("b1", 1, "paragraph", text="Bye")]
+    reply = json.dumps({"translations": [
+        {"id": "b0", "text": "Bonjour"},
+        {"id": "b0", "text": "Wrong"},
+        {"id": "b1", "text": "Au revoir"},
+    ]})
+    assert parse_translations(reply, units, allow_partial=True) == {"b1": {"text": "Au revoir"}}
+    wrong = json.dumps({"id": "b1", "text": "Au revoir"})
+    assert parse_translations(wrong, units[:1], allow_partial=True) == {}

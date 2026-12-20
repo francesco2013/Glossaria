@@ -265,7 +265,7 @@ def test_epub_in_place_export_keeps_package_markup_nav_and_assets():
 
 
 def _pdf_fixture() -> bytes:
-    import fitz
+    import pymupdf as fitz
 
     document = fitz.open()
     page = document.new_page(width=595, height=842)
@@ -291,7 +291,7 @@ def _pdf_fixture() -> bytes:
 
 
 def test_pdf_in_place_export_keeps_pages_images_vectors_and_unicode():
-    import fitz
+    import pymupdf as fitz
 
     source = _pdf_fixture()
     document = parse_bytes(source, "report.pdf")
@@ -487,3 +487,37 @@ def test_uploaded_source_is_retained_deleted_and_used_for_job_export(tmp_path: P
         deleted = client.delete(f"/api/history/{job_id}")
         assert deleted.status_code == 200
         assert not stored_path.exists()
+
+
+def test_scanned_pdf_export_contains_recognized_translated_text(monkeypatch):
+    import pymupdf as fitz
+
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        page.insert_image(fitz.Rect(50, 50, 500, 300), stream=_png_bytes())
+        source = pdf.tobytes()
+    monkeypatch.setattr("app.parsers.pdf.ocr_image_paragraphs", lambda image: ["Scanned source text."])
+    document = parse_bytes(source, "scan.pdf")
+    output = translate(document)
+    output[0].text = "Texte numérisé traduit."
+    notices = []
+    data, _, _ = export_document("pdf", document, output, source_bytes=source, notices=notices)
+    with fitz.open(stream=data, filetype="pdf") as result:
+        text = " ".join(page.get_text() for page in result)
+    assert "Texte numérisé traduit." in text
+    assert notices and "rebuilt" in notices[0]
+
+
+def test_pdf_export_reflows_an_oversized_translation_instead_of_clipping():
+    import pymupdf as fitz
+
+    source = _pdf_fixture()
+    document = parse_bytes(source, "report.pdf")
+    output = translate(document)
+    output[0].text = "A much longer translated heading. " * 100 + "End of translation."
+    notices = []
+    data, _, _ = export_document("pdf", document, output, source_bytes=source, notices=notices)
+    with fitz.open(stream=data, filetype="pdf") as result:
+        text = " ".join(" ".join(page.get_text().split()) for page in result)
+    assert "End of translation." in text
+    assert notices

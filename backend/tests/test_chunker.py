@@ -253,3 +253,23 @@ def test_invalid_chunk_settings_are_rejected():
         settings(chunk_chars=100)
     with pytest.raises(Exception):
         settings(context_chars=-1)
+
+
+def test_oversized_paragraph_preserves_all_text_and_bounds_units():
+    source = "A page of extracted prose. " * 150
+    units = build_all_units([paragraph("page", source)], 400)
+    assert len(units) > 1
+    assert all(unit.size() <= 400 for unit in units)
+    assert "".join(unit.text + unit.separator for unit in units) == source
+    assert all(unit.part_count == len(units) for unit in units)
+
+
+def test_blank_tables_do_not_generate_translation_units():
+    assert not build_all_units([Block(id="empty", type="table", rows=[["", " "]])], 400)
+
+
+def test_many_short_units_are_bounded_by_count_as_well_as_text_size():
+    blocks = [paragraph(f"b{i}", "Hi") for i in range(100)]
+    chunks = build_chunks(blocks, settings())
+    assert all(len(chunk.units) <= 32 for chunk in chunks)
+    assert sum(len(chunk.units) for chunk in chunks) == len(blocks)

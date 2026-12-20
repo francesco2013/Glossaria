@@ -11,7 +11,8 @@ import {
   FileText,
   FilePlus2,
   KeyRound,
-  Layers,
+  Maximize2,
+  Minimize2,
   Languages,
   Loader2,
   RotateCcw,
@@ -74,6 +75,8 @@ interface WorkspaceProps {
   onRetryBlock: (index: number) => void;
   onEditText: (index: number, text: string) => void;
   onEditRows: (index: number, rows: string[][]) => void;
+  onBeforeExport?: () => Promise<void>;
+  onReadingModeChange?: (active: boolean) => void;
   onOpenProviders: () => void;
   onOpenGlossary: () => void;
   onNewTranslation: () => void;
@@ -97,6 +100,7 @@ export interface BatchWorkspaceProps {
   onNewTranslation: () => void;
   catalog: Catalog;
   providers: ProvidersState | null;
+  onReadingModeChange?: (active: boolean) => void;
 }
 
 function countTargetWords(blocks: OutputBlock[]): number {
@@ -226,6 +230,8 @@ function SingleDocumentWorkspace({
   onRetryBlock,
   onEditText,
   onEditRows,
+  onBeforeExport,
+  onReadingModeChange,
   onOpenProviders,
   onOpenGlossary,
   onNewTranslation,
@@ -237,6 +243,19 @@ function SingleDocumentWorkspace({
   const [hovered, setHovered] = useState<number | null>(null);
   const [mobilePane, setMobilePane] = useState<'source' | 'target'>('source');
   const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+  const [reading, setReading] = useState(false);
+  const exitReadingRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    onReadingModeChange?.(reading);
+    if (reading) exitReadingRef.current?.focus();
+    return () => onReadingModeChange?.(false);
+  }, [reading, onReadingModeChange]);
+  useEffect(() => {
+    if (!reading) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setReading(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [reading]);
   const leftRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
   const programmaticRef = useRef<'source' | 'target' | null>(null);
@@ -319,8 +338,10 @@ function SingleDocumentWorkspace({
     const toMax = to.scrollHeight - to.clientHeight;
     if (fromMax <= 2 || toMax <= 2) return;
     const ratio = Math.min(1, Math.max(0, from.scrollTop / fromMax));
+    const nextScroll = ratio * toMax;
+    if (Math.abs(to.scrollTop - nextScroll) < 1) return;
     programmaticRef.current = side === 'source' ? 'target' : 'source';
-    to.scrollTop = ratio * toMax;
+    to.scrollTop = nextScroll;
   }, []);
 
   const handleHover = useCallback((index: number | null) => setHovered(index), []);
@@ -394,7 +415,11 @@ function SingleDocumentWorkspace({
   })();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className={cn("flex min-h-0 flex-1 flex-col", reading && "reader-focus fixed inset-0 z-50 bg-canvas")}>
+      {reading && <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1">
+        <h1 className="min-w-0 flex-1 truncate font-display text-lg text-ink">{previewTitle}</h1>
+        <button ref={exitReadingRef} type="button" className="btn btn-secondary btn-sm min-h-11" onClick={() => setReading(false)}><Minimize2 className="h-4 w-4" /> Exit reading mode</button>
+      </div>}
       <MobileWorkspaceHeader
         title={previewTitle}
         meta={mobileMeta}
@@ -437,7 +462,7 @@ function SingleDocumentWorkspace({
       />
 
       {/* Toolbar */}
-      <div className="relative z-30 hidden shrink-0 border-b border-border/70 bg-panel/30 px-4 pb-3.5 pt-4 backdrop-blur-sm md:block md:px-6">
+      <div className="reader-chrome relative z-30 hidden shrink-0 border-b border-border/70 bg-panel/30 px-4 pb-3.5 pt-4 backdrop-blur-sm md:block md:px-6">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] leading-none text-faint">
@@ -614,6 +639,7 @@ function SingleDocumentWorkspace({
             )}
             <ExportMenu
               document={doc}
+              beforeExport={onBeforeExport}
               outputBlocks={outputBlocks}
               jobId={jobId}
               title={previewTitle}
@@ -638,7 +664,7 @@ function SingleDocumentWorkspace({
       </div>
 
       {/* Mobile compact progress strip */}
-      {jobId && statusMeta ? (
+      {jobId && statusMeta && !reading ? (
         <div className="shrink-0 border-b border-border/60 bg-panel/25 px-3 py-1 md:hidden">
           <div className="flex items-center gap-2">
             <span className="shrink-0" aria-hidden="true">
@@ -678,7 +704,7 @@ function SingleDocumentWorkspace({
 
       {/* Progress strip */}
       {jobId && statusMeta ? (
-        <div className="hidden shrink-0 border-b border-border/60 bg-panel/20 px-4 py-2.5 md:block md:px-6">
+        <div className="reader-chrome hidden shrink-0 border-b border-border/60 bg-panel/20 px-4 py-2.5 md:block md:px-6">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <div className="min-w-[200px] flex-1">
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -743,7 +769,7 @@ function SingleDocumentWorkspace({
       ) : null}
 
       {/* Mobile reader tabs and slim action row */}
-      <div className="shrink-0 border-b border-border/70 bg-panel/25 md:hidden">
+      <div className="reader-chrome shrink-0 border-b border-border/70 bg-panel/25 md:hidden">
         <div className="flex items-center gap-1 p-1" role="tablist" aria-label="Reader pane">
           {(['source', 'target'] as const).map((pane) => (
             <button
@@ -805,9 +831,11 @@ function SingleDocumentWorkspace({
               </button>
             )}
           </div>
+          {targetStarted && <button type="button" className="icon-btn min-h-11 shrink-0" aria-label="Enter reading mode" title="Enter reading mode" onClick={() => setReading(true)}><Maximize2 className="h-4 w-4" /></button>}
           <div className="shrink-0">
             <ExportMenu
               document={doc}
+              beforeExport={onBeforeExport}
               outputBlocks={outputBlocks}
               jobId={jobId}
               title={previewTitle}
@@ -822,11 +850,12 @@ function SingleDocumentWorkspace({
       </div>
 
       {/* Split pane */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-2">
+      <div className={cn("grid min-h-0 flex-1 grid-cols-1", !reading && "md:grid-cols-2")}>
         <section
           className={cn(
             'min-h-0 min-w-0 flex-col border-border/70 bg-panel/[0.16] md:flex md:border-r',
             mobilePane === 'source' ? 'flex' : 'hidden',
+            reading && '!hidden',
           )}
           aria-label="Original document"
         >
@@ -881,6 +910,7 @@ function SingleDocumentWorkspace({
           className={cn(
             'min-h-0 min-w-0 flex-col bg-panel/[0.28] md:flex',
             mobilePane === 'target' ? 'flex' : 'hidden',
+            reading && '!flex',
           )}
           aria-label="Translated document"
         >
@@ -897,6 +927,8 @@ function SingleDocumentWorkspace({
                 <span className="hidden text-[10px] text-faint xl:inline">· click any block to edit</span>
               ) : null}
             </div>
+            <div className="flex items-center gap-1">
+            {targetStarted && !reading && <button type="button" className="icon-btn" aria-label="Enter reading mode" title="Enter reading mode" onClick={() => setReading(true)}><Maximize2 className="h-4 w-4" /></button>}
             {allDone ? (
               <CopyButton
                 text={targetPlain}
@@ -905,6 +937,7 @@ function SingleDocumentWorkspace({
                 iconClassName="h-3.5 w-3.5"
               />
             ) : null}
+            </div>
           </div>
           <div
             ref={rightRef}
@@ -934,7 +967,7 @@ function SingleDocumentWorkspace({
                       marker={targetMarkers[index] || ''}
                       isHovered={hovered === index}
                       isActive={progress.activeIndices.includes(index)}
-                      editable={editingEnabled}
+                      editable={editingEnabled && !reading}
                       canRetry={canRetry}
                       targetDir={targetDir}
                       onHover={handleHover}
@@ -971,10 +1004,11 @@ function BatchWaiting({
   item: BatchSummary['documents'][number] | null;
   running: boolean;
 }) {
+  const waiting = item ? item.state === 'queued' || item.state === 'parsing' || item.state === 'translating' : running;
   return (
     <div className="flex min-h-[220px] items-center justify-center px-4 py-10" data-testid="batch-waiting">
       <div className="mx-auto max-w-sm text-center">
-        {running || item?.state === 'translating' || item?.state === 'parsing' ? (
+        {waiting ? (
           <Loader2 className="mx-auto h-6 w-6 animate-spin text-accent" />
         ) : item?.state === 'failed' ? (
           <AlertTriangle className="mx-auto h-6 w-6 text-danger" />
@@ -985,7 +1019,7 @@ function BatchWaiting({
           {item
             ? item.state === 'failed'
               ? 'This document could not be completed'
-              : running
+              : waiting
                 ? 'Waiting for this document to finish…'
                 : 'No translated result is available for this document'
             : running
@@ -996,7 +1030,7 @@ function BatchWaiting({
           <p className="mt-1.5 break-words text-[11.5px] leading-relaxed text-muted">{item.error}</p>
         ) : (
           <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted">
-            {running
+            {waiting
               ? 'You can keep working with finished documents while the rest of the queue continues.'
               : 'Retry failed documents from the queue above to try again.'}
           </p>
@@ -1020,26 +1054,42 @@ function BatchWorkspace({
   onNewTranslation,
   catalog,
   providers,
+  onReadingModeChange,
 }: BatchWorkspaceProps) {
   const languages = catalog.languages;
   const running = batch.status === 'running';
   const targetCode = batch.target_language;
   const targetLanguageLabel = languageName(targetCode, languages);
   const targetDir = isRtlLanguage(targetCode) ? 'rtl' : 'auto';
-  const activeProvider = providers?.providers.find((provider) => provider.active) || null;
-
-  const viewableItems = batch.documents.filter(
-    (item) =>
-      Boolean(item.history_id) && (item.state === 'completed' || item.state === 'failed'),
-  );
+  const [focused, setFocused] = useState(false);
+  useEffect(() => {
+    onReadingModeChange?.(focused);
+    return () => onReadingModeChange?.(false);
+  }, [focused, onReadingModeChange]);
+  const [mobileOriginal, setMobileOriginal] = useState(false);
+  const readerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    readerRef.current?.scrollTo({ top: 0 });
+    setMobileOriginal(false);
+  }, [viewItemId]);
+  useEffect(() => {
+    if (!focused) return;
+    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setFocused(false); };
+    window.addEventListener('keydown', exit);
+    return () => window.removeEventListener('keydown', exit);
+  }, [focused]);
   const selectedItem = viewItemId
     ? batch.documents.find((item) => item.item_id === viewItemId) || null
     : null;
   const selectedResult = selectedItem ? results[selectedItem.item_id] : undefined;
+  const selectedMarkers = useMemo(() => computeListMarkers(selectedResult?.output_blocks || []), [selectedResult]);
+  const sourceMarkers = useMemo(() => computeListMarkers(selectedResult?.document.blocks || []), [selectedResult]);
   const combinedItems = batch.documents.filter(
     (item) =>
       results[item.item_id] &&
-      (item.state === 'completed' || item.state === 'failed'),
+      (item.state === 'completed' ||
+        ((item.state === 'failed' || item.state === 'cancelled') &&
+          results[item.item_id].output_blocks.some((block) => block.status === 'done'))),
   );
   const firstResultItem = batch.documents.find((item) => results[item.item_id]) || null;
   const firstResult = firstResultItem ? results[firstResultItem.item_id] : null;
@@ -1068,50 +1118,19 @@ function BatchWorkspace({
     ? 'Wait for the queue to finish before exporting.'
     : 'No completed documents to export yet.';
 
-  function scrollToDocument(itemId: string) {
-    const element = document.getElementById(`batch-doc-${itemId}`);
-    element?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-testid="batch-workspace">
-      <div className="shrink-0 border-b border-border/70 bg-panel/35 px-3 py-2.5 backdrop-blur-sm md:px-5 md:py-3">
-        <div className="flex flex-wrap items-start gap-2">
+    <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", focused && "reader-focus fixed inset-0 z-50 bg-canvas")} data-testid="batch-workspace">
+      {!focused && <div className="shrink-0 border-b border-border/70 bg-panel/35 px-3 py-1.5 md:px-5">
+        <div className="flex min-w-0 items-center gap-2">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10.5px] leading-none text-faint">
-              <span className="chip font-mono text-[9px] uppercase tracking-[0.08em] text-accent">
-                Queue
-              </span>
-              <span>
-                {batch.total_documents} document{batch.total_documents === 1 ? '' : 's'}
-              </span>
-              <span className="inline-flex items-center gap-2">
-                <span className="h-2.5 w-px bg-border" aria-hidden="true" />
-                {targetLanguageLabel}
-              </span>
-              <span className="inline-flex items-center gap-2">
-                <span className="h-2.5 w-px bg-border" aria-hidden="true" />
-                <span className="truncate">
-                  {activeProvider?.name || batch.provider}
-                  {batch.model ? ` · ${batch.model}` : ''}
-                </span>
-              </span>
-            </div>
-            <h1
-              className="mt-2 truncate font-display text-[22px] font-medium leading-tight tracking-[-0.018em] text-ink md:text-[26px]"
-              title={batch.title}
-            >
-              {batch.title}
-            </h1>
+            <h1 className="truncate font-display text-[17px] font-medium text-ink md:text-xl" title={batch.title}>{batch.title}</h1>
+            <p className="truncate text-[11px] text-muted" title={`${batch.provider} · ${batch.model || ''}`}>
+              {batch.total_documents} documents · {targetLanguageLabel} · {providers?.providers.find((provider) => provider.id === batch.provider)?.name || batch.provider}{batch.model ? ` · ${batch.model}` : ''}
+            </p>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm min-h-11 md:min-h-0"
-              onClick={onNewTranslation}
-              title="Start a new translation"
-              aria-label="New translation"
-            >
+          <div className="flex shrink-0 items-center gap-1">
+            <button type="button" className="btn btn-secondary btn-sm min-h-10" onClick={onNewTranslation} aria-label="New translation">
               <FilePlus2 className="h-3.5 w-3.5" />
               New
             </button>
@@ -1140,11 +1159,11 @@ function BatchWorkspace({
             />
           </div>
         </div>
-      </div>
+      </div>}
 
-      <BatchQueuePanel
+      {!focused && <BatchQueuePanel
         batch={batch}
-        viewItemId={showSingle ? selectedItem?.item_id || null : null}
+        viewItemId={viewItemId}
         onSelectItem={onSelectItem}
         onCancelBatch={onCancelBatch}
         onCancelItem={onCancelItem}
@@ -1152,94 +1171,26 @@ function BatchWorkspace({
         onRetryFailed={onRetryFailed}
         cancelling={cancelling}
         retrying={retrying}
-      />
+      />}
 
-      <div className="shrink-0 border-b border-border/60 bg-panel/20 px-3 py-2 md:px-5">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Result view">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!showSingle}
-            onClick={() => onSelectItem(null)}
-            className={cn(
-              'inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-medium transition-colors',
-              !showSingle
-                ? 'border-accent/45 bg-accent/10 text-accent'
-                : 'border-border/70 bg-panel/50 text-muted hover:border-accent/35 hover:text-ink',
-            )}
-            data-testid="batch-view-combined"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            All documents
-            <span className="font-mono text-[9px] text-faint">{combinedItems.length}</span>
-          </button>
-          {viewableItems.map((item) => (
-            <button
-              key={item.item_id}
-              type="button"
-              role="tab"
-              aria-selected={showSingle && selectedItem?.item_id === item.item_id}
-              onClick={() => onSelectItem(item.item_id)}
-              className={cn(
-                'inline-flex min-h-9 max-w-[220px] items-center gap-1.5 rounded-lg border px-2.5 text-[10.5px] font-medium transition-colors',
-                showSingle && selectedItem?.item_id === item.item_id
-                  ? 'border-accent/45 bg-accent/10 text-accent'
-                  : 'border-border/70 bg-panel/50 text-muted hover:border-accent/35 hover:text-ink',
-              )}
-              data-testid="batch-view-document"
-              title={item.title || item.filename || `Document ${item.position}`}
-            >
-              <FileText className="h-3 w-3 shrink-0" />
-              <span className="truncate">
-                {item.position}. {item.title || item.filename || 'Document'}
-              </span>
-            </button>
+      <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-border/60 px-3 py-1 md:px-5">
+        <Select aria-label="Document view" value={viewItemId || ''} onChange={(event) => onSelectItem(event.target.value || null)}
+          wrapperClassName="min-w-0 flex-1" className="h-10 w-full truncate text-sm">
+          <option value="">All documents</option>
+          {batch.documents.map((item) => (
+            <option key={item.item_id} value={item.item_id}>{item.position}. {item.title || item.filename || 'Document'}</option>
           ))}
-        </div>
-        {!showSingle && combinedItems.length > 1 ? (
-          <nav
-            className="mt-2 flex flex-wrap items-center gap-1.5"
-            aria-label="Jump to document"
-            data-testid="batch-jump-navigation"
-          >
-            <span className="mr-0.5 text-[9px] font-semibold uppercase tracking-[0.16em] text-faint">
-              Jump
-            </span>
-            {combinedItems.map((item) => (
-              <button
-                key={item.item_id}
-                type="button"
-                className="chip border-border/70 bg-panel/55 text-[10px] text-muted transition-colors hover:border-accent/40 hover:text-ink"
-                onClick={() => scrollToDocument(item.item_id)}
-              >
-                {item.position}. {item.title || item.filename || 'Document'}
-              </button>
-            ))}
-            <CopyButton
-              text={combinedPlain}
-              label="Copy all"
-              successMessage="All translated documents copied"
-              className="btn btn-secondary btn-xs"
-              iconClassName="h-3 w-3"
-            />
-          </nav>
-        ) : null}
-        {!showSingle && combinedItems.length <= 1 && combinedItems.length > 0 ? (
-          <div className="mt-2 flex items-center">
-            <CopyButton
-              text={combinedPlain}
-              label="Copy all"
-              successMessage="All translated documents copied"
-              className="btn btn-secondary btn-xs"
-              iconClassName="h-3 w-3"
-            />
-          </div>
-        ) : null}
+        </Select>
+        {showSingle && selectedResult && !focused && <button type="button" className="btn btn-secondary btn-sm min-h-10 md:hidden" onClick={() => setMobileOriginal(!mobileOriginal)}>{mobileOriginal ? 'Translation' : 'Original'}</button>}
+        {!showSingle && combinedItems.length > 0 && <CopyButton text={combinedPlain} label="Copy all" successMessage="All translated documents copied" />}
+        <button type="button" className="icon-btn min-h-10 shrink-0" onClick={() => {setFocused(!focused); setMobileOriginal(false);}} aria-label={focused ? 'Exit reading mode' : 'Enter reading mode'} title={focused ? 'Exit reading mode' : 'Enter reading mode'}>
+          {focused ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+        </button>
       </div>
 
-      <div
-        className="pane-scroll min-h-0 flex-1 overflow-y-auto px-2 py-4 md:px-5 md:py-5"
-        data-testid="batch-result-pane"
+      <div ref={readerRef}
+        className="pane-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 md:px-6 md:py-5"
+        data-testid="batch-result-pane" tabIndex={0} role="region" aria-label="Translated results"
       >
         {showSingle ? (
           selectedResult && selectedItem ? (
@@ -1248,29 +1199,21 @@ function BatchWorkspace({
               data-testid="batch-single-document"
               data-document-id={selectedItem.item_id}
             >
-              <div className="rounded-xl border border-border/70 bg-panel/40 px-4 py-3">
+              <div className="px-2 py-1">
                 <p className="section-label">Document {selectedItem.position}</p>
-                <h2 className="mt-1 break-words font-display text-[22px] font-medium leading-tight tracking-[-0.01em] text-ink">
+                <h2 className="mt-1 break-words font-display text-[20px] font-medium leading-tight tracking-[-0.01em] text-ink md:text-[22px]">
                   {selectedResult.title || selectedItem.title || selectedItem.filename}
                 </h2>
                 <p className="mt-1 text-[11px] text-faint">
                   {selectedResult.document.metadata.format_label} ·{' '}
                   {formatNumber(selectedResult.document.metadata.word_count)} words ·{' '}
                   {targetLanguageLabel}
-                  {selectedItem.filename ? ` · ${selectedItem.filename}` : ''}
+                  {selectedItem.filename ? ` · ${selectedItem.filename}` : ''}{selectedItem.state === 'failed' ? ' · Partially translated' : selectedItem.state === 'cancelled' ? ' · Cancelled' : ''}
                 </p>
-                {selectedItem.state === 'failed' && selectedItem.error ? (
-                  <div className="mt-2 flex items-start gap-2 rounded-lg border border-danger/20 bg-danger/[0.055] px-3 py-2">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
-                    <p className="break-words text-[11px] leading-relaxed text-danger/90">
-                      {selectedItem.error}
-                    </p>
-                  </div>
-                ) : null}
               </div>
-              <div className="grid gap-4 md:grid-cols-2">
+              <div className={cn("grid gap-4", !focused && "md:grid-cols-2")}>
                 <section
-                  className="order-2 min-w-0 rounded-xl border border-border/70 bg-panel/[0.16] md:order-none"
+                  className={cn("min-w-0 rounded-xl border border-border/70 bg-panel/[0.16]", focused ? "hidden" : mobileOriginal ? "block" : "hidden md:block")}
                   aria-label="Original document"
                 >
                   <div className="flex h-11 items-center gap-2 border-b border-border/55 bg-panel/25 px-4">
@@ -1286,7 +1229,7 @@ function BatchWorkspace({
                         index={index}
                         side="source"
                         block={block}
-                        marker=""
+                        marker={sourceMarkers[index] || ''}
                         isHovered={false}
                         isActive={false}
                         editable={false}
@@ -1301,7 +1244,7 @@ function BatchWorkspace({
                   </div>
                 </section>
                 <section
-                  className="order-1 min-w-0 rounded-xl border border-border/70 bg-panel/[0.28] md:order-none"
+                  className={cn("min-w-0 rounded-xl border border-border/70 bg-panel/[0.28]", mobileOriginal && !focused && "hidden md:block")}
                   aria-label="Translated document"
                 >
                   <div className="flex h-11 items-center justify-between gap-2 border-b border-border/55 bg-panel/25 px-4">
@@ -1320,13 +1263,16 @@ function BatchWorkspace({
                     className="flex flex-col gap-0.5 px-1 py-3 md:px-2"
                     dir={targetDir === 'auto' ? undefined : targetDir}
                   >
-                    {selectedResult.output_blocks.map((block, index) => (
+                    {(selectedItem.state === 'failed' || selectedItem.state === 'cancelled') &&
+                      !selectedResult.output_blocks.some((block) => block.status === 'done') ? (
+                        <BatchWaiting item={selectedItem} running={running} />
+                    ) : selectedResult.output_blocks.map((block, index) => (
                       <BlockView
                         key={`batch-target-${selectedItem.item_id}-${block.id}-${index}`}
                         index={index}
                         side="target"
                         block={block}
-                        marker={computeListMarkers(selectedResult.output_blocks)[index] || ''}
+                        marker={selectedMarkers[index] || ''}
                         isHovered={false}
                         isActive={false}
                         editable={false}
@@ -1365,18 +1311,18 @@ function BatchWorkspace({
                   data-testid="batch-document-section"
                   data-document-id={item.item_id}
                 >
-                  <header className="mb-3 flex flex-wrap items-start justify-between gap-2 border-b border-border/70 pb-2">
+                  <header className="mb-2 flex items-start justify-between gap-2 border-b border-border/70 pb-2">
                     <div className="min-w-0">
                       <p className="section-label">
                         Document {item.position} of {batch.total_documents}
                       </p>
-                      <h2 className="mt-1 break-words font-display text-[22px] font-medium leading-tight tracking-[-0.01em] text-ink">
+                      <h2 className="mt-1 break-words font-display text-[20px] font-medium leading-tight tracking-[-0.01em] text-ink md:text-[22px]">
                         {heading}
                       </h2>
                       <p className="mt-1 text-[10.5px] text-faint">
                         {record.document.metadata.format_label} ·{' '}
                         {formatNumber(record.document.metadata.word_count)} words
-                        {item.state === 'failed' ? ' · failed' : ''}
+                        {item.state === 'failed' ? ' · Partially translated' : item.state === 'cancelled' ? ' · Cancelled' : ''}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
@@ -1396,14 +1342,6 @@ function BatchWorkspace({
                       />
                     </div>
                   </header>
-                  {item.state === 'failed' && item.error ? (
-                    <div className="mb-2 flex items-start gap-2 rounded-lg border border-danger/20 bg-danger/[0.055] px-3 py-2">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" />
-                      <p className="break-words text-[11px] leading-relaxed text-danger/90">
-                        {item.error}
-                      </p>
-                    </div>
-                  ) : null}
                   <div
                     className="flex flex-col gap-0.5"
                     dir={targetDir === 'auto' ? undefined : targetDir}

@@ -5,6 +5,7 @@ const THEME_KEY = 'glossaria:theme';
 const GLOSSARY_KEY = 'glossaria:glossary';
 const PREFS_KEY = 'glossaria:prefs';
 const ACTIVE_BATCH_KEY = 'glossaria:active-batch';
+const ACTIVE_JOB_KEY = 'glossaria:active-job';
 
 export type Theme = 'dark' | 'light';
 
@@ -104,5 +105,22 @@ export function clearActiveBatchId(): void {
     localStorage.removeItem(ACTIVE_BATCH_KEY);
   } catch {
     // ignore
+  }
+}
+
+export function loadActiveJobId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_JOB_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveActiveJobId(jobId: string | null): void {
+  try {
+    if (jobId) localStorage.setItem(ACTIVE_JOB_KEY, jobId);
+    else localStorage.removeItem(ACTIVE_JOB_KEY);
+  } catch {
+    // Storage may be disabled.
   }
 }

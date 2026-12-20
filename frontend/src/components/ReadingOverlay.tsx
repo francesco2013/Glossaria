@@ -73,7 +73,7 @@ export function ReadingOverlay({
         </div>
         <p className="mt-4 inline-flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-accent">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          Local processing
+          {stage === 'translation' ? 'Preparing provider' : 'Local processing'}
         </p>
         <h2 className="mt-2 font-display text-[27px] font-medium leading-tight tracking-[-0.015em] text-ink">
           {title}

@@ -8,6 +8,7 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from pathlib import PurePath
+from functools import cached_property
 from typing import Any, AsyncIterator
 
 from app.formats import EXTENSION_TO_PARSER
@@ -132,10 +133,11 @@ class Job:
     run_id: int = 0
     chunk_count: int = 0
     cancel_requested: bool = False
+    run_started: bool = False
     batch_id: str | None = None
     batch_index: int | None = None
 
-    @property
+    @cached_property
     def translatable_indices(self) -> list[int]:
         return [i for i, block in enumerate(self.document.blocks) if needs_translation(block)]
 
@@ -198,6 +200,8 @@ class JobManager:
         self.providers = providers
         self.sources = sources
         self.jobs: dict[str, Job] = {}
+        # A local inference server usually has a single model/GPU queue.
+        self._local_translation_lock = asyncio.Lock()
 
     # -- helpers --------------------------------------------------------
     @staticmethod
@@ -220,15 +224,31 @@ class JobManager:
             batch_index=record.get("batch_index"),
         )
 
+    def _trim_cache(self, *, keep: str | None = None) -> None:
+        # Keep recent finished jobs for SSE reconnects, and every live job.
+        completed = [identifier for identifier, job in self.jobs.items()
+                     if job.task is None or job.task.done()]
+        excess = len(completed) - 32
+        for identifier in completed:
+            if excess <= 0:
+                break
+            if identifier != keep:
+                self.jobs.pop(identifier, None)
+                excess -= 1
+
     def get(self, job_id: str) -> Job | None:
         job = self.jobs.get(job_id)
         if job is not None:
+            # Touch the insertion order so recently accessed jobs stay cached.
+            self.jobs.pop(job_id)
+            self.jobs[job_id] = job
             return job
         record = self.history.get(job_id)
         if record is None:
             return None
         job = self._job_from_record(record)
         self.jobs[job_id] = job
+        self._trim_cache(keep=job_id)
         return job
 
     def is_running(self, job_id: str) -> bool:
@@ -256,13 +276,20 @@ class JobManager:
 
     async def _persist(self, job: Job) -> None:
         try:
-            await asyncio.to_thread(
+            # A cancelled await does not stop a worker thread. Let this write
+            # complete before finalization can write the terminal snapshot.
+            write = asyncio.create_task(asyncio.to_thread(
                 self.history.update,
                 job.id,
                 output_blocks=job.output_blocks,
                 status="running",
                 error=None,
-            )
+            ))
+            try:
+                await asyncio.shield(write)
+            except asyncio.CancelledError:
+                await write
+                raise
         except Exception:
             logger.exception("Could not persist translation progress for job %s", job.id)
 
@@ -316,7 +343,10 @@ class JobManager:
     async def _run_job(self, job: Job, chunks: list[Any]) -> None:
         bus = job.bus
         assert bus is not None and job.effective is not None
+        job.run_started = True
         try:
+            if job.cancel_requested:
+                raise asyncio.CancelledError
             await bus.publish(
                 {
                     "type": "job",
@@ -337,7 +367,11 @@ class JobManager:
                 emit=bus.publish,
                 on_progress=lambda: self._persist(job),
             )
-            await engine.run(chunks)
+            if job.effective.preset.cold_start:
+                async with self._local_translation_lock:
+                    await engine.run(chunks)
+            else:
+                await engine.run(chunks)
             failed = [
                 index
                 for index in job.translatable_indices
@@ -345,10 +379,12 @@ class JobManager:
             ]
             if failed:
                 status = "partial"
-                error = (
-                    f"{len(failed)} block(s) could not be translated. "
-                    "Use Retry on the failed blocks to try again."
-                )
+                detail = next((job.output_blocks[index].error for index in failed
+                               if job.output_blocks[index].error), None)
+                error = f"{len(failed)} block(s) could not be translated."
+                if detail:
+                    error += f" {detail}"
+                error += " Retry unfinished blocks to continue."
             else:
                 status = "completed"
                 error = None
@@ -371,6 +407,7 @@ class JobManager:
             await self._finalize(job, status="error", error=message, block_updates=updates)
         finally:
             job.task = None
+            self._trim_cache()
 
     def _begin_run(self, job: Job, chunks: list[Any]) -> None:
         job.run_id += 1
@@ -378,6 +415,7 @@ class JobManager:
         job.status = "running"
         job.error = None
         job.cancel_requested = False
+        job.run_started = False
         job.bus = EventBus()
         try:
             task = asyncio.get_running_loop().create_task(self._run_job(job, chunks))
@@ -402,9 +440,6 @@ class JobManager:
             raise JobError(
                 "This document has no translatable content. Add some text or choose another file."
             )
-        translatable = [block for block in document.blocks if needs_translation(block)]
-        if not translatable:
-            raise JobError("This document has no translatable content.")
         job_id = uuid.uuid4().hex
         source_claimed = False
         original_source_id = document.source_id
@@ -522,9 +557,10 @@ class JobManager:
         job = self.get(job_id)
         if job is None:
             raise JobNotFoundError()
-        if job.task is not None and not job.task.done():
+        if job.status == "running" and job.task is not None and not job.task.done() and not job.cancel_requested:
             job.cancel_requested = True
-            job.task.cancel()
+            if job.run_started:
+                job.task.cancel()
         return job
 
     async def wait(self, job_id: str, timeout: float = 5.0) -> Job | None:
@@ -570,6 +606,12 @@ def _title_from_filename(filename: str | None) -> str:
     return (stem or "Untitled document")[:250]
 
 
+@dataclass(frozen=True)
+class StagedUpload:
+    source_id: str
+    size: int
+
+
 @dataclass
 class BatchItem:
     """One document in a sequential translation queue."""
@@ -586,7 +628,6 @@ class BatchItem:
     history_id: str | None = None
     source_id: str | None = None
     data: bytes | None = None
-    document: ParsedDocument | None = None
     translated_blocks: int = 0
     total_translatable_blocks: int = 0
     total_blocks: int = 0
@@ -749,15 +790,31 @@ class BatchManager:
             updated_at=record.get("updated_at") or utc_now(),
         )
 
+    def _trim_finished_batches(self, keep: str | None = None) -> None:
+        if self.sources is None:
+            return  # In-memory batches may still own failed upload bytes.
+        finished = [identifier for identifier, batch in self.batches.items()
+                    if batch.task is None or batch.task.done()]
+        excess = len(finished) - 16
+        for identifier in finished:
+            if excess <= 0:
+                break
+            if identifier != keep:
+                self.batches.pop(identifier, None)
+                excess -= 1
+
     def get_batch(self, batch_id: str) -> Batch | None:
         batch = self.batches.get(batch_id)
         if batch is not None:
+            self.batches.pop(batch_id)
+            self.batches[batch_id] = batch
             return batch
         record = self.history.get_batch(batch_id)
         if record is None:
             return None
         batch = self._batch_from_record(record)
         self.batches[batch_id] = batch
+        self._trim_finished_batches(keep=batch_id)
         return batch
 
     def is_running(self, batch_id: str) -> bool:
@@ -820,7 +877,7 @@ class BatchManager:
     # -- lifecycle ------------------------------------------------------
     def create_batch(
         self,
-        files: list[tuple[str, bytes]],
+        files: list[tuple[str, bytes | StagedUpload]],
         settings: TranslationSettings,
         title: str | None = None,
     ) -> Batch:
@@ -838,22 +895,29 @@ class BatchManager:
                 if not data:
                     raise JobError(f"'{filename}' is empty. Remove it and try again.")
                 source_id: str | None = None
-                if self.sources is not None:
-                    try:
-                        source_id = self.sources.stage(data)
-                    except Exception as exc:  # noqa: BLE001 - storage failure is user-facing
-                        raise JobError("Could not store the uploaded documents locally.") from exc
+                if isinstance(data, StagedUpload):
+                    if self.sources is None:
+                        raise JobError("Local source storage is unavailable.")
+                    source_id, size = data.source_id, data.size
                     staged.append(source_id)
+                else:
+                    size = len(data)
+                    if self.sources is not None:
+                        try:
+                            source_id = self.sources.stage(data)
+                        except Exception as exc:
+                            raise JobError("Could not store the uploaded documents locally.") from exc
+                        staged.append(source_id)
                 items.append(
                     BatchItem(
                         id=uuid.uuid4().hex,
                         index=index,
                         filename=filename or "upload",
-                        size=len(data),
+                        size=size,
                         title=_title_from_filename(filename),
                         format=_guess_format(filename),
                         source_id=source_id,
-                        data=None if self.sources is not None else data,
+                        data=data if isinstance(data, bytes) and self.sources is None else None,
                     )
                 )
         except Exception:
@@ -898,6 +962,9 @@ class BatchManager:
         batch.status = "running"
         batch.error = None
         batch.cancel_requested = False
+        first = self._find_item(batch, item_ids[0]) if item_ids else None
+        batch.current_index = first.index + 1 if first else 0
+        batch.current_item_id = first.id if first else None
         batch.bus = EventBus()
         try:
             task = asyncio.get_running_loop().create_task(self._run_batch(batch, item_ids))
@@ -940,6 +1007,7 @@ class BatchManager:
             await self._finalize_batch(batch)
         finally:
             batch.task = None
+            self._trim_finished_batches(keep=batch.id)
 
     async def _process_item(self, batch: Batch, item: BatchItem) -> None:
         try:
@@ -966,6 +1034,11 @@ class BatchManager:
                     item.total_blocks = len(job.document.blocks)
                     await self._publish_item(batch, item)
                     await self._persist_batch_state(batch)
+                    if item.cancel_requested or batch.cancel_requested:
+                        item.state = "cancelled"
+                        await self._publish_item(batch, item)
+                        await self._persist_batch_state(batch)
+                        return
                     try:
                         job = self.jobs.retry(item.job_id, RetryRequest())
                     except (JobError, ProviderError) as exc:
@@ -1001,14 +1074,15 @@ class BatchManager:
                     await self._publish_item(batch, item)
                     await self._persist_batch_state(batch)
                     return
-                data = self._item_bytes(item)
+                data = await asyncio.to_thread(self._item_bytes, item)
                 if not data:
                     raise JobError(
                         "The original file is no longer available. Add the document again."
                     )
                 # Keep the bytes in memory until a job owns the source so parse
                 # failures can be retried even if staging was cleaned up.
-                item.data = data
+                if self.sources is None:
+                    item.data = data
                 from app.parsers import ParserError, UnsupportedFormatError, parse_bytes
 
                 try:
@@ -1044,7 +1118,6 @@ class BatchManager:
                     return
                 if item.source_id:
                     document = document.model_copy(update={"source_id": item.source_id})
-                item.document = document
                 item.format = document.format
                 item.title = (document.title or item.title or _title_from_filename(item.filename))[
                     :250
@@ -1288,9 +1361,10 @@ class BatchManager:
         self, batch_id: str
     ) -> tuple[ParsedDocument, list[OutputBlock]]:
         """Build one ordered document from every completed document in the queue."""
-        batch = self.get_batch(batch_id)
-        if batch is None:
+        record = self.history.get_batch(batch_id)
+        if record is None:
             raise BatchNotFoundError()
+        batch = self._batch_from_record(record)
         blocks: list[Block] = []
         outputs: list[OutputBlock] = []
         completed = [item for item in batch.items if item.state == "completed"]

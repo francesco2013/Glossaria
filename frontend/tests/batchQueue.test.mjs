@@ -359,15 +359,16 @@ test('batch queue panel renders live states, progress, errors, and retry control
   );
   assert.match(failedHtml, /Queue finished with some failures/);
   assert.match(failedHtml, /Retry failed \(2\)/);
-  assert.match(failedHtml, /data-testid="batch-errors"/);
-  assert.match(failedHtml, /Beta:/);
+  assert.match(failedHtml, /<details[^>]*data-testid="batch-queue"/);
+  assert.match(failedHtml, /2\/3 completed|1\/3 completed/);
+  assert.doesNotMatch(failedHtml, /<details[^>]*\sopen[\s>]/);
   assert.match(failedHtml, /Provider rejected the key/);
   assert.match(failedHtml, /aria-label="Retry Beta"/);
   assert.match(failedHtml, /aria-label="Retry Gamma"/);
   assert.doesNotMatch(failedHtml, /Cancel queue/);
 });
 
-test('workspace renders the combined batch result, jump navigation, and single-document view', async () => {
+test('workspace renders the combined batch result, compact navigation, and single-document view', async () => {
   const { Workspace } = await vite.ssrLoadModule('/src/components/Workspace.tsx');
   const { ToastProvider } = await vite.ssrLoadModule('/src/components/Toasts.tsx');
   const noop = () => undefined;
@@ -434,8 +435,10 @@ test('workspace renders the combined batch result, jump navigation, and single-d
   assert.match(combinedHtml, /data-testid="batch-workspace"/);
   assert.match(combinedHtml, /data-testid="batch-queue"/);
   assert.match(combinedHtml, /data-testid="batch-combined-result"/);
-  assert.match(combinedHtml, /data-testid="batch-jump-navigation"/);
-  assert.match(combinedHtml, /jump to document/i);
+  assert.match(combinedHtml, /aria-label="Document view"/);
+  assert.match(combinedHtml, /All documents/);
+  assert.match(combinedHtml, /aria-label="Enter reading mode"/);
+  assert.doesNotMatch(combinedHtml, /data-testid="batch-jump-navigation"/);
   assert.equal((combinedHtml.match(/data-testid="batch-document-section"/g) || []).length, 2);
   assert.match(combinedHtml, /Alpha document/);
   assert.match(combinedHtml, /Beta document/);
@@ -462,4 +465,81 @@ test('workspace renders the combined batch result, jump navigation, and single-d
   assert.equal((singleHtml.match(/data-block-side="source"/g) || []).length, 1);
   assert.equal((singleHtml.match(/data-block-side="target"/g) || []).length, 1);
   assert.doesNotMatch(singleHtml, /data-document-id="a"/);
+});
+
+test('quick export follows the current view and never substitutes another document', async () => {
+  const { quickExportDocumentId } = await vite.ssrLoadModule('/src/components/ExportMenu.tsx');
+  const docs = [
+    { itemId: 'a', jobId: 'job-a', title: 'Alpha', state: 'completed' },
+    { itemId: 'b', jobId: 'job-b', title: 'Beta', state: 'failed' },
+    { itemId: 'c', jobId: null, title: 'Gamma', state: 'failed' },
+  ];
+  assert.equal(quickExportDocumentId(docs, null), 'a');
+  assert.equal(quickExportDocumentId(docs, 'b'), 'b');
+  assert.equal(quickExportDocumentId(docs, 'c'), '');
+  assert.equal(quickExportDocumentId(docs, 'a'), 'a');
+});
+
+test('history exposes one way back to each saved document queue', async () => {
+  const { HistoryPanel } = await vite.ssrLoadModule('/src/components/HistoryPanel.tsx');
+  const noop = () => undefined;
+  const items = [
+    { ...historyRecord('a', 'Alpha', 'source', 'translation'), batch_id: 'batch-1' },
+    { ...historyRecord('b', 'Beta', 'source', 'translation'), batch_id: 'batch-1' },
+    historyRecord('c', 'Standalone', 'source', 'translation'),
+  ];
+  const html = renderQuiet(React.createElement(HistoryPanel, {
+    items, total: items.length, loading: false, query: '', onQueryChange: noop,
+    languages: catalog().languages, activeId: null, openingId: null,
+    onOpen: noop, onOpenBatch: noop, onRequestDelete: noop,
+  }));
+  assert.equal((html.match(/Open document queue/g) || []).length, 1);
+  assert.match(html, /Alpha/);
+  assert.match(html, /Beta/);
+  assert.match(html, /Standalone/);
+});
+
+test('retrying an earlier document keeps the active queue position accurate', async () => {
+  const { BatchQueuePanel } = await vite.ssrLoadModule('/src/components/QueuePanels.tsx');
+  const noop = () => undefined;
+  const documents = [
+    item({ item_id: 'a', index: 0, title: 'First', state: 'translating', translated_blocks: 14, total_translatable_blocks: 48, progress: 29 }),
+    item({ item_id: 'b', index: 1, title: 'Second', state: 'completed', progress: 100 }),
+    item({ item_id: 'c', index: 2, title: 'Third', state: 'completed', progress: 100 }),
+  ];
+  const batch = batchSummary({ status: 'running', documents, current_index: 1, current_item_id: 'a' });
+  const html = renderToStaticMarkup(React.createElement(BatchQueuePanel, {
+    batch, viewItemId: null, onSelectItem: noop, onCancelBatch: noop,
+    onCancelItem: noop, onRetryItem: noop, onRetryFailed: noop,
+  }));
+  assert.match(html, /Document 1 of 3/);
+  assert.doesNotMatch(html, /Document 3 of 3/);
+});
+
+test('a document with zero translated blocks displays a single failure summary', async () => {
+  const { Workspace } = await vite.ssrLoadModule('/src/components/Workspace.tsx');
+  const { ToastProvider } = await vite.ssrLoadModule('/src/components/Toasts.tsx');
+  const noop = () => undefined;
+  const failed = item({
+    item_id: 'a', title: 'Failed document', state: 'failed',
+    error: 'The provider timed out.', history_id: 'job-a',
+  });
+  const result = historyRecord('job-a', 'Failed document', 'Source paragraph', '');
+  result.status = 'partial';
+  result.output_blocks[0].status = 'error';
+  result.output_blocks[0].error = failed.error;
+  const props = {
+    batch: batchSummary({ status: 'error', documents: [failed], error: failed.error }),
+    results: { a: result }, viewItemId: null, onSelectItem: noop,
+    onCancelBatch: noop, onCancelItem: noop, onRetryItem: noop, onRetryFailed: noop,
+    cancelling: false, retrying: false, onNewTranslation: noop,
+    catalog: catalog(), providers: null,
+  };
+  const combined = renderQuiet(React.createElement(ToastProvider, null, React.createElement(Workspace, props)));
+  assert.match(combined, /No completed documents yet/);
+  assert.doesNotMatch(combined, /This block could not be translated/);
+  const individual = renderQuiet(React.createElement(ToastProvider, null, React.createElement(Workspace, { ...props, viewItemId: 'a' })));
+  assert.match(individual, /This document could not be completed/);
+  assert.match(individual, /The provider timed out/);
+  assert.doesNotMatch(individual, /This block could not be translated/);
 });

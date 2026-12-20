@@ -141,15 +141,16 @@ class SourceStore:
         except OSError:
             return False
 
-    def cleanup_staging(self, *, max_age_seconds: float = 24 * 60 * 60) -> int:
+    def cleanup_staging(self, *, max_age_seconds: float = 24 * 60 * 60, retained: set[str] | None = None) -> int:
         removed = 0
+        retained = retained or set()
         cutoff = time.time() - max_age_seconds
         try:
             entries = list(self.staged_dir.iterdir())
         except OSError:
             return 0
         for entry in entries:
-            if not entry.is_file():
+            if not entry.is_file() or entry.name in retained:
                 continue
             try:
                 if entry.stat().st_mtime < cutoff:

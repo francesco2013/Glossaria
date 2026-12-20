@@ -52,6 +52,7 @@ from app.services.jobs import (
     JobError,
     JobManager,
     JobNotFoundError,
+    StagedUpload,
 )
 from app.services.sources import SourceStore
 from app.translators.providers import (
@@ -126,7 +127,7 @@ def create_app(
         except Exception:
             logger.exception("Could not mark interrupted document queues")
         try:
-            removed = sources.cleanup_staging()
+            removed = sources.cleanup_staging(retained=history.retained_batch_sources())
             if removed:
                 logger.info("Removed %s stale staged upload(s).", removed)
         except Exception:
@@ -422,13 +423,24 @@ def create_app(
         if job is None:
             raise HTTPException(status_code=404, detail="Translation job not found.")
         bus = job.bus
-        if bus is None:
-            raise HTTPException(
-                status_code=409,
-                detail="This translation is not currently streaming. Reload it from history or retry unfinished blocks.",
-            )
+        if bus is None and job.status == "running":
+            raise HTTPException(status_code=409, detail="This translation is not currently streaming.")
 
         async def event_generator():
+            if bus is None:
+                # The durable record supplies a terminal snapshot when a replay
+                # stream has been evicted or was lost on server restart.
+                event = {
+                    "type": "done", "job_id": job.id, "status": job.status,
+                    "error": job.error, "translated_blocks": job.done_count(),
+                    "total_translatable_blocks": len(job.translatable_indices),
+                    "block_updates": [
+                        {"block_index": index, "block": block.model_dump(mode="json")}
+                        for index, block in enumerate(job.output_blocks)
+                    ],
+                }
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                return
             try:
                 async for chunk in bus.stream(after=after):
                     if await request.is_disconnected():
@@ -472,32 +484,40 @@ def create_app(
                 status_code=400,
                 detail="The translation settings are invalid. Choose your languages again.",
             ) from exc
-        uploads: list[tuple[str, bytes]] = []
+        uploads: list[tuple[str, StagedUpload]] = []
+        committed = False
         try:
+            # Stage one file at a time instead of retaining the entire upload
+            # queue in RAM (up to 50 potentially large files).
             for upload in files:
                 filename = _sanitize_upload_name(upload.filename) or "upload"
                 data = await _read_upload(upload)
-                await upload.close()
                 if not data:
                     raise HTTPException(
                         status_code=400,
                         detail=f"'{filename}' is empty. Remove it and try again.",
                     )
-                uploads.append((filename, data))
+                source_id = await asyncio.to_thread(sources.stage, data)
+                uploads.append((filename, StagedUpload(source_id, len(data))))
+                await upload.close()
+                del data
+            batch = batches.create_batch(uploads, parsed_settings, title)
+            committed = True
         except HTTPException:
             raise
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Unexpected failure while reading queue uploads")
-            raise HTTPException(
-                status_code=500,
-                detail="The selected documents could not be read.",
-            ) from exc
-        try:
-            batch = batches.create_batch(uploads, parsed_settings, title)
         except JobError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
         except ProviderError as exc:
             raise HTTPException(status_code=400, detail=exc.message) from exc
+        except Exception as exc:
+            logger.exception("Unexpected failure while staging queue uploads")
+            raise HTTPException(status_code=500, detail="The selected documents could not be read.") from exc
+        finally:
+            for upload in files:
+                await upload.close()
+            if not committed:
+                for _, staged in uploads:
+                    await asyncio.to_thread(sources.discard_staged, staged.source_id)
         return batch.summary()
 
     @application.get("/api/batches/{batch_id}")
@@ -644,12 +664,15 @@ def create_app(
                     status_code=400,
                     detail="The edited block list does not match this translation's structure.",
                 )
-            for source, incoming in zip(job.document.blocks, payload.output_blocks):
+            for source, existing, incoming in zip(job.document.blocks, job.output_blocks, payload.output_blocks):
                 if source.id != incoming.id or source.type != incoming.type:
                     raise HTTPException(
                         status_code=400,
                         detail="The edited block list does not match this translation's structure.",
                     )
+                if source.type == "table" and existing.status == "done":
+                    if [len(row) for row in (incoming.rows or [])] != [len(row) for row in (source.rows or [])]:
+                        raise HTTPException(status_code=400, detail="Edited tables must retain their original row and column layout.")
         # Apply only editable content (text/rows of completed blocks) in memory, then persist.
         manager.apply_client_edit(record_id, payload.output_blocks, payload.title)
         updated = history.update(
@@ -720,6 +743,7 @@ def create_app(
                 status_code=422,
                 detail="Provide job_id, or both document and output_blocks.",
             )
+        notices: list[str] = []
         try:
             data, extension, media_type = await asyncio.to_thread(
                 export_document,
@@ -729,6 +753,7 @@ def create_app(
                 title=title,
                 target_language=target_language,
                 source_bytes=source_bytes,
+                notices=notices,
             )
         except ExporterError as exc:
             status = 409 if exc.code == "incomplete" else 422
@@ -741,16 +766,6 @@ def create_app(
             ) from exc
         title = (title or document.title or "Translated document").strip()
         fallback, pretty_name = _safe_download_name(title, target_language, extension)
-        notices: list[str] = []
-        if payload.format.lower().lstrip(".") == "pdf":
-            if any(block.attrs.get("ocr") for block in document.blocks):
-                notices.append(
-                    "This PDF has image-only pages without extractable text; those pages were kept as-is."
-                )
-            if any(int(block.attrs.get("rotation", 0) or 0) != 0 for block in document.blocks):
-                notices.append(
-                    "Rotated PDF text blocks were left in place to avoid misplacing translated text."
-                )
         headers = {
             "Content-Disposition": (
                 f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(pretty_name, safe="")}'
