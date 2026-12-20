@@ -1409,8 +1409,24 @@ class BatchManager:
                 status="kept",
                 error=None,
             )
-            blocks.append(heading)
-            outputs.append(heading_output)
+            # A document's opening title already serves as its batch heading.
+            # Compare both languages because the saved title may be either the
+            # original title or a title edited after translation.
+            title_key = " ".join(str(heading_text).split()).casefold()
+            first_source = document.blocks[0] if document.blocks else None
+            first_output = item_outputs[0] if item_outputs else None
+            has_title_heading = (
+                first_source is not None
+                and first_source.type == "heading"
+                and title_key in {
+                    " ".join((first_source.text or "").split()).casefold(),
+                    " ".join((first_output.text or "").split()).casefold()
+                    if first_output.status == "done" else "",
+                }
+            )
+            if not has_title_heading:
+                blocks.append(heading)
+                outputs.append(heading_output)
             for source_block, output_block in zip(document.blocks, item_outputs):
                 blocks.append(
                     source_block.model_copy(update={"id": f"{prefix}-{source_block.id}"})

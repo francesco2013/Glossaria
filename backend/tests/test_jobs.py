@@ -201,6 +201,52 @@ async def wait_until(predicate, timeout: float = 3.0) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("saved_title, extra_heading", [
+    (None, False),
+    ("  FR: First   Title  ", False),
+    ("Collection entry", True),
+])
+async def test_combined_export_reuses_opening_title(tmp_path, monkeypatch, saved_title, extra_heading):
+    import pymupdf
+
+    from app.exporters import export_document
+
+    manager, history = make_batch_manager(tmp_path)
+
+    async def fake_chat(effective, messages, **kwargs):
+        return translation_reply(messages)
+
+    monkeypatch.setattr("app.translators.engine.chat_completion", fake_chat)
+    batch = manager.create_batch([
+        ("first.md", b"# First Title\n\nFirst body.\n\n## Later heading\n\nLast body."),
+        ("second.txt", b"Second body."),
+    ], settings())
+    await manager.wait(batch.id, timeout=5.0)
+    assert batch.status == "completed"
+    if saved_title:
+        history.update(batch.items[0].history_id, title=saved_title)
+
+    document, outputs = manager.combined_export(batch.id)
+    assert [block.text for block in document.blocks if block.type == "heading"] == (
+        ([saved_title.strip()] if extra_heading else [])
+        + ["First Title", "Later heading", "second"]
+    )
+    assert len({block.id for block in document.blocks}) == len(document.blocks)
+    assert document.metadata.block_count == len(document.blocks)
+    for kind in ("md", "pdf"):
+        data = export_document(kind, document, outputs, target_language="fr")[0]
+        if kind == "pdf":
+            with pymupdf.open(stream=data, filetype="pdf") as pdf:
+                text = " ".join(page.get_text() for page in pdf)
+        else:
+            text = data.decode()
+        assert text.count("FR: First Title") == 1
+        assert text.count("FR: Later heading") == 1
+        assert text.index("FR: First Title") < text.index("FR: First body.") < text.index("FR: Second body.")
+        assert "# First Title" not in text
+
+
+@pytest.mark.asyncio
 async def test_batch_processes_documents_in_order_and_records_batch_history(tmp_path, monkeypatch):
     manager, history = make_batch_manager(tmp_path)
     gate = asyncio.Event()
