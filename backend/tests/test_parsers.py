@@ -711,7 +711,7 @@ def test_image_parser_uses_ocr_and_returns_paragraph_blocks(monkeypatch):
         "Second recognized paragraph.",
     ]
     assert all(block.type == "paragraph" for block in doc.blocks)
-    assert any("OCR" in warning for warning in doc.warnings)
+    assert not any("OCR" in warning for warning in doc.warnings)
     assert doc.metadata.page_count == 1
     assert doc.detected_language == "en"
     assert doc.detected_language_confidence is not None
