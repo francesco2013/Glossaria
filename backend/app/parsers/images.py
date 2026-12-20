@@ -36,6 +36,5 @@ def parse_image(data: bytes, filename: str | None) -> RawParse:
     blocks = [Block(id="", type="paragraph", text=p, translatable=True) for p in paragraphs]
     return RawParse(
         blocks=blocks,
-        warnings=["Text was extracted from the image with OCR and may contain recognition errors."],
         page_count=1,
     )

@@ -122,40 +122,6 @@ function countTargetWords(blocks: OutputBlock[]): number {
   return count;
 }
 
-function WarningsNotice({ warnings }: { warnings: string[] }) {
-  const [expanded, setExpanded] = useState(false);
-  if (!warnings.length) return null;
-  const visible = expanded ? warnings : warnings.slice(0, 2);
-  return (
-    <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-warning/20 bg-warning/[0.055] px-3 py-2">
-      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="text-[11px] font-medium text-warning">
-            {warnings.length} parsing note{warnings.length === 1 ? '' : 's'}
-          </span>
-          {warnings.length > 2 ? (
-            <button
-              type="button"
-              className="text-[10.5px] font-medium text-warning/80 underline decoration-warning/30 underline-offset-2 hover:text-warning"
-              onClick={() => setExpanded((value) => !value)}
-            >
-              {expanded ? 'Show fewer' : `Show all ${warnings.length}`}
-            </button>
-          ) : null}
-        </div>
-        <ul className="mt-1 space-y-1">
-          {visible.map((warning, index) => (
-            <li key={`${warning}-${index}`} className="break-words text-[11px] leading-relaxed text-warning/90">
-              {warning}
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
-  );
-}
-
 function TargetPlaceholder({
   providerName,
   providerConfigured,
@@ -423,7 +389,6 @@ function SingleDocumentWorkspace({
       <MobileWorkspaceHeader
         title={previewTitle}
         meta={mobileMeta}
-        warnings={doc.warnings}
         languageSummary={mobileLanguageSummary}
         languageSummaryLabel={mobileLanguageSummaryLabel}
         settingsOpen={mobileSettingsOpen}
@@ -499,7 +464,6 @@ function SingleDocumentWorkspace({
             >
               {previewTitle}
             </h1>
-            <WarningsNotice warnings={doc.warnings} />
           </div>
           <div className="flex shrink-0 items-center gap-0.5">
             <button

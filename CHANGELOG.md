@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-20
+
+### Removed
+- Removed the amber "parsing note" warning banner from the desktop and mobile translation views.
+- Image OCR no longer adds a generic "Text was extracted from the image with OCR..." warning.
+
 ## [1.3.0] - 2026-12-20
 
 ### Added

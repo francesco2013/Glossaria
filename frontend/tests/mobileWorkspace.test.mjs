@@ -102,8 +102,7 @@ test('mobile workspace header is compact and collapses settings by default', asy
   assert.match(html, /IT→PT · Natural/);
   assert.match(html, /data-testid="mobile-new-translation"/);
   assert.match(html, />New</);
-  assert.match(html, /data-testid="mobile-warnings-toggle"/);
-  assert.match(html, /1 parsing note/);
+  assert.doesNotMatch(html, /parsing note/);
   assert.doesNotMatch(html, /data-testid="mobile-settings-panel"/);
 });
 
@@ -213,7 +212,7 @@ test('workspace renders the mobile header, reader tabs, and collapsed controls',
   assert.match(html, /data-testid="mobile-settings-toggle"/);
   assert.match(html, /data-testid="mobile-new-translation"/);
   assert.match(html, /aria-label="Reader pane"/);
-  assert.match(html, /data-testid="mobile-warnings-toggle"/);
+  assert.doesNotMatch(html, /data-testid="mobile-warnings-toggle"/);
   assert.match(html, /Mobile title/);
   assert.doesNotMatch(html, /data-testid="mobile-settings-panel"/);
   assert.match(html, /class="hidden h-11[^"]*md:flex/);

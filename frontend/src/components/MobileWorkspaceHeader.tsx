@@ -1,6 +1,4 @@
-import { useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   BookMarked,
   ChevronDown,
@@ -18,7 +16,6 @@ import { Select, Spinner } from './ui';
 interface MobileWorkspaceHeaderProps {
   title: string;
   meta: string;
-  warnings: string[];
   languageSummary: string;
   languageSummaryLabel: string;
   settingsOpen: boolean;
@@ -44,46 +41,9 @@ interface MobileWorkspaceHeaderProps {
   onDropFiles?: (files: File[]) => void;
 }
 
-function MobileWarningsPill({ warnings }: { warnings: string[] }) {
-  const [open, setOpen] = useState(false);
-  if (!warnings.length) return null;
-  return (
-    <div className="px-3 pb-1.5">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="flex min-h-8 w-full items-center gap-2 rounded-full border border-warning/25 bg-warning/[0.07] px-3 py-1 text-left transition-colors hover:bg-warning/[0.12]"
-        data-testid="mobile-warnings-toggle"
-      >
-        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
-        <span className="min-w-0 flex-1 truncate text-[10.5px] font-medium text-warning">
-          {warnings.length} parsing note{warnings.length === 1 ? '' : 's'} · {warnings[0]}
-        </span>
-        <ChevronDown
-          className={cn('h-3.5 w-3.5 shrink-0 text-warning/75 transition-transform', open && 'rotate-180')}
-        />
-      </button>
-      {open ? (
-        <ul
-          className="mt-1.5 max-h-40 space-y-1.5 overflow-y-auto rounded-xl border border-warning/20 bg-panel/85 p-2.5"
-          data-testid="mobile-warnings-list"
-        >
-          {warnings.map((warning, index) => (
-            <li key={`${warning}-${index}`} className="break-words text-[11px] leading-relaxed text-warning/90">
-              {warning}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </div>
-  );
-}
-
 export function MobileWorkspaceHeader({
   title,
   meta,
-  warnings,
   languageSummary,
   languageSummaryLabel,
   settingsOpen,
@@ -158,7 +118,6 @@ export function MobileWorkspaceHeader({
           New
         </button>
       </div>
-      <MobileWarningsPill warnings={warnings} />
       {settingsOpen ? (
         <div
           id="mobile-workspace-settings"

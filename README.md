@@ -42,7 +42,7 @@ Most translation tools see a page and return a wall of text. Glossaria reads the
 
 - **17 input formats** — PDF with OCR fallback, DOCX, ODT, PPTX, XLSX/CSV, Markdown, HTML, EPUB, RTF, SRT/VTT subtitles, JSON/YAML/PO localization files, and images.
 - **Mobile camera capture** — take a photo from the home screen or workspace toolbar. On HTTPS/localhost Glossaria opens a live camera with shutter, preview, retake, and front/rear switching; on plain HTTP it falls back to the device's native camera input.
-- **Local OCR** — scanned PDF pages, images, and camera captures go through bundled RapidOCR + ONNX Runtime models; OCR warnings are shown as parsing notes. Optional Tesseract support is available for wider script coverage.
+- **Local OCR** — scanned PDF pages, images, and camera captures go through bundled RapidOCR + ONNX Runtime models. Optional Tesseract support is available for wider script coverage.
 - **Structure kept by design** — code blocks stay verbatim and are skipped by translation; tables, lists, quote blocks, and subtitle timestamps are reassembled in the output.
 
 ### Bring your own engine
@@ -228,7 +228,7 @@ The default export uses the original document format and reconstructs from the r
 
 - **Local-first, not multi-user.** The default bind is `127.0.0.1`. If you expose it on a network, add authentication: anyone who can reach the API can use saved keys, start translations, and read history.
 - **Camera context.** In-app live camera capture requires HTTPS or localhost. Over plain HTTP (for example, a phone on your LAN) Glossaria uses the native camera input instead.
-- **OCR and PDF structure are best-effort.** Heading/table detection is heuristic and OCR errors are possible; both are surfaced in parsing notes. Inline emphasis is flattened; code blocks are intentionally not translated.
+- **OCR and PDF structure are best-effort.** Heading/table detection is heuristic and OCR errors are possible. Inline emphasis is flattened; code blocks are intentionally not translated.
 - **Your data, your reset.** Extracted text and translations land in `backend/data/glossaria.sqlite3`, and the original uploaded file is retained under `backend/data/sources/` so format-preserving export can rebuild it. Deleting a translation removes its retained original. Remove the data folder (or `GLOSSARIA_DATA_DIR`) to reset history, config, keys, and the first-run flag; back it up first if you want to keep saved translations.
 - **Keys are write-only from the UI.** Test Connection sends a small request to the selected provider/model and consumes a few tokens. Saved keys are never echoed back by the API.
 
