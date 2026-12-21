@@ -147,6 +147,8 @@ class BatchItemSummary(BaseModel):
     history_id: str | None = None
     translated_blocks: int = 0
     total_translatable_blocks: int = 0
+    translated_words: int = 0
+    total_translatable_words: int = 0
     total_blocks: int = 0
     chunk_count: int = 0
     progress: int = 0
@@ -169,6 +171,8 @@ class BatchSummary(BaseModel):
     pending_documents: int = 0
     translated_blocks: int = 0
     total_translatable_blocks: int = 0
+    translated_words: int = 0
+    total_translatable_words: int = 0
     provider: str = ""
     model: str | None = None
     target_language: str = ""

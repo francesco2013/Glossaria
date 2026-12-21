@@ -36,6 +36,9 @@ test('new translation resets editor state and leaves a running job in the backgr
     chunkIndex: 0,
     chunkCount: 0,
     activeIndices: [],
+    translatedWords: 0,
+    totalTranslatableWords: 0,
+    progressPercent: null,
   });
   assert.equal(running.backgroundJobId, 'job-running');
 

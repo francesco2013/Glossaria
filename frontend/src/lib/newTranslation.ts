@@ -5,6 +5,9 @@ export interface NewTranslationProgress {
   chunkIndex: number;
   chunkCount: number;
   activeIndices: number[];
+  translatedWords?: number;
+  totalTranslatableWords?: number;
+  progressPercent?: number | null;
 }
 
 export interface NewTranslationReset {
@@ -36,7 +39,7 @@ export function newTranslationSession(
     jobStatus: 'idle',
     jobError: null,
     outputTargetLanguage: null,
-    progress: { runId: 0, chunkIndex: 0, chunkCount: 0, activeIndices: [] },
+    progress: { runId: 0, chunkIndex: 0, chunkCount: 0, activeIndices: [], translatedWords: 0, totalTranslatableWords: 0, progressPercent: null },
     backgroundJobId: previousStatus === 'running' ? previousJobId : null,
   };
 }

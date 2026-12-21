@@ -25,6 +25,7 @@ from app.services.history import HistoryStore, utc_now
 from app.services.sources import SourceStore
 from app.translators.chunker import build_chunks, build_retry_chunks, needs_translation
 from app.translators.engine import FatalTranslationError, TranslationEngine
+from app.translators.progress import block_word_count, compute_progress_percent
 from app.translators.providers import (
     EffectiveProvider,
     ProviderConfigError,
@@ -136,16 +137,43 @@ class Job:
     run_started: bool = False
     batch_id: str | None = None
     batch_index: int | None = None
+    live_translated_words: int = 0
 
     @cached_property
     def translatable_indices(self) -> list[int]:
         return [i for i, block in enumerate(self.document.blocks) if needs_translation(block)]
+
+    @cached_property
+    def total_translatable_words(self) -> int:
+        return sum(block_word_count(self.document.blocks[i]) for i in self.translatable_indices)
 
     def done_count(self) -> int:
         return sum(
             1
             for index in self.translatable_indices
             if self.output_blocks[index].status == "done"
+        )
+
+    def completed_words(self) -> int:
+        return sum(
+            block_word_count(self.document.blocks[index])
+            for index in self.translatable_indices
+            if self.output_blocks[index].status == "done"
+        )
+
+    def translated_words(self) -> int:
+        committed = self.completed_words()
+        if self.status == "running":
+            return min(self.total_translatable_words, max(committed, self.live_translated_words))
+        return committed
+
+    def progress_percent(self) -> int:
+        return compute_progress_percent(
+            translated_words=self.translated_words(),
+            total_words=self.total_translatable_words,
+            done_blocks=self.done_count(),
+            total_blocks=len(self.translatable_indices),
+            status=self.status,
         )
 
     def summary(self) -> dict[str, Any]:
@@ -159,6 +187,9 @@ class Job:
             "run_id": self.run_id,
             "translated_blocks": self.done_count(),
             "total_translatable_blocks": total,
+            "translated_words": self.translated_words(),
+            "total_translatable_words": self.total_translatable_words,
+            "progress_percent": self.progress_percent(),
             "total_blocks": len(self.document.blocks),
             "chunk_count": self.chunk_count,
             "provider": self.settings.provider,
@@ -303,6 +334,7 @@ class JobManager:
     ) -> None:
         job.status = status
         job.error = error
+        job.live_translated_words = job.completed_words()
         job.updated_at = utc_now()
         try:
             await asyncio.to_thread(
@@ -325,6 +357,9 @@ class JobManager:
                     "error": error,
                     "translated_blocks": job.done_count(),
                     "total_translatable_blocks": len(job.translatable_indices),
+                    "translated_words": job.translated_words(),
+                    "total_translatable_words": job.total_translatable_words,
+                    "progress_percent": job.progress_percent(),
                     "chunk_count": job.chunk_count,
                     "block_updates": block_updates or [],
                 }
@@ -344,6 +379,7 @@ class JobManager:
         bus = job.bus
         assert bus is not None and job.effective is not None
         job.run_started = True
+        job.live_translated_words = job.completed_words()
         try:
             if job.cancel_requested:
                 raise asyncio.CancelledError
@@ -355,9 +391,17 @@ class JobManager:
                     "title": job.title,
                     "total_blocks": len(job.document.blocks),
                     "total_translatable_blocks": len(job.translatable_indices),
+                    "translated_words": job.translated_words(),
+                    "total_translatable_words": job.total_translatable_words,
+                    "progress_percent": job.progress_percent(),
                     "total_chunks": len(chunks),
                 }
             )
+
+            def _record_word_progress(words: int) -> None:
+                if words > job.live_translated_words:
+                    job.live_translated_words = words
+
             engine = TranslationEngine(
                 blocks=job.document.blocks,
                 output_blocks=job.output_blocks,
@@ -366,6 +410,7 @@ class JobManager:
                 detected_language=job.document.detected_language,
                 emit=bus.publish,
                 on_progress=lambda: self._persist(job),
+                on_word_progress=_record_word_progress,
             )
             if job.effective.preset.cold_start:
                 async with self._local_translation_lock:
@@ -630,18 +675,22 @@ class BatchItem:
     data: bytes | None = None
     translated_blocks: int = 0
     total_translatable_blocks: int = 0
+    translated_words: int = 0
+    total_translatable_words: int = 0
     total_blocks: int = 0
     chunk_count: int = 0
     cancel_requested: bool = False
 
     @property
     def progress(self) -> int:
-        if self.state == "completed":
-            return 100
-        if self.total_translatable_blocks <= 0:
-            return 100 if self.state in ("completed", "failed", "cancelled") else 0
-        percent = round(self.translated_blocks / self.total_translatable_blocks * 100)
-        return max(0, min(100, percent))
+        status = "error" if self.state == "failed" else self.state
+        return compute_progress_percent(
+            translated_words=self.translated_words,
+            total_words=self.total_translatable_words,
+            done_blocks=self.translated_blocks,
+            total_blocks=self.total_translatable_blocks,
+            status=status,
+        )
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -658,6 +707,8 @@ class BatchItem:
             "history_id": self.history_id,
             "translated_blocks": self.translated_blocks,
             "total_translatable_blocks": self.total_translatable_blocks,
+            "translated_words": self.translated_words,
+            "total_translatable_words": self.total_translatable_words,
             "total_blocks": self.total_blocks,
             "chunk_count": self.chunk_count,
             "progress": self.progress,
@@ -686,6 +737,8 @@ class BatchItem:
             source_id=data.get("source_id"),
             translated_blocks=int(data.get("translated_blocks") or 0),
             total_translatable_blocks=int(data.get("total_translatable_blocks") or 0),
+            translated_words=int(data.get("translated_words") or 0),
+            total_translatable_words=int(data.get("total_translatable_words") or 0),
             total_blocks=int(data.get("total_blocks") or 0),
             chunk_count=int(data.get("chunk_count") or 0),
         )
@@ -734,6 +787,10 @@ class Batch:
             "translated_blocks": sum(item.translated_blocks for item in self.items),
             "total_translatable_blocks": sum(
                 item.total_translatable_blocks for item in self.items
+            ),
+            "translated_words": sum(item.translated_words for item in self.items),
+            "total_translatable_words": sum(
+                item.total_translatable_words for item in self.items
             ),
             "provider": self.settings.provider,
             "model": self.settings.model,
@@ -1023,6 +1080,8 @@ class BatchManager:
                         item.error = None
                         item.translated_blocks = job.done_count()
                         item.total_translatable_blocks = len(job.translatable_indices)
+                        item.translated_words = job.translated_words()
+                        item.total_translatable_words = job.total_translatable_words
                         item.total_blocks = len(job.document.blocks)
                         await self._publish_item(batch, item)
                         await self._persist_batch_state(batch)
@@ -1031,6 +1090,8 @@ class BatchManager:
                     item.error = None
                     item.translated_blocks = job.done_count()
                     item.total_translatable_blocks = len(job.translatable_indices)
+                    item.translated_words = job.translated_words()
+                    item.total_translatable_words = job.total_translatable_words
                     item.total_blocks = len(job.document.blocks)
                     await self._publish_item(batch, item)
                     await self._persist_batch_state(batch)
@@ -1065,6 +1126,8 @@ class BatchManager:
                 item.error = None
                 item.translated_blocks = 0
                 item.total_translatable_blocks = 0
+                item.translated_words = 0
+                item.total_translatable_words = 0
                 item.total_blocks = 0
                 item.chunk_count = 0
                 await self._publish_item(batch, item)
@@ -1126,6 +1189,9 @@ class BatchManager:
                 item.total_translatable_blocks = sum(
                     1 for block in document.blocks if needs_translation(block)
                 )
+                item.total_translatable_words = sum(
+                    block_word_count(block) for block in document.blocks if needs_translation(block)
+                )
                 try:
                     job = self.jobs.create_job(
                         CreateJobRequest(
@@ -1158,6 +1224,8 @@ class BatchManager:
                 item.total_blocks = len(job.document.blocks)
                 item.total_translatable_blocks = len(job.translatable_indices)
                 item.translated_blocks = job.done_count()
+                item.total_translatable_words = job.total_translatable_words
+                item.translated_words = job.translated_words()
                 await self._publish_item(batch, item)
                 await self._persist_batch_state(batch)
 
@@ -1166,18 +1234,26 @@ class BatchManager:
                 await asyncio.sleep(0.1)
                 done = job.done_count()
                 total = len(job.translatable_indices)
+                done_words = job.translated_words()
+                total_words = job.total_translatable_words
                 if (
                     done != item.translated_blocks
                     or total != item.total_translatable_blocks
+                    or done_words != item.translated_words
+                    or total_words != item.total_translatable_words
                 ):
                     item.translated_blocks = done
                     item.total_translatable_blocks = total
+                    item.translated_words = done_words
+                    item.total_translatable_words = total_words
                     await self._publish_item(batch, item)
             job = self.jobs.get(item.job_id) or job
             item.chunk_count = job.chunk_count or item.chunk_count
             item.total_blocks = len(job.document.blocks)
             item.total_translatable_blocks = len(job.translatable_indices)
             item.translated_blocks = job.done_count()
+            item.total_translatable_words = job.total_translatable_words
+            item.translated_words = job.translated_words()
             if job.status == "completed":
                 item.state = "completed"
                 item.error = None

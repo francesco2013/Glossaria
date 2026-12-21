@@ -16,7 +16,7 @@ import {
 import type { BatchItemSummary, BatchSummary, DocumentState } from '../types';
 import { formatFileSize } from './ReadingOverlay';
 import { Spinner } from './ui';
-import { cn } from '../lib/utils';
+import { cn, formatNumber } from '../lib/utils';
 
 export interface QueuedFileView {
   id: string;
@@ -376,9 +376,13 @@ export function BatchQueuePanel({
                         {item.format ? item.format.toUpperCase() : 'FILE'}
                         {formatFileSize(item.size) ? ` · ${formatFileSize(item.size)}` : ''}
                       </span>
-                      {item.state === 'translating' && item.total_translatable_blocks > 0 ? (
+                      {item.state === 'translating' && (item.total_translatable_words ?? 0) > 0 ? (
                         <span className="shrink-0 font-mono tabular-nums">
-                          {item.translated_blocks}/{item.total_translatable_blocks}
+                          {formatNumber(item.translated_words ?? 0)}/{formatNumber(item.total_translatable_words ?? 0)} words · {item.progress}%
+                        </span>
+                      ) : item.state === 'translating' && item.total_translatable_blocks > 0 ? (
+                        <span className="shrink-0 font-mono tabular-nums">
+                          {item.translated_blocks}/{item.total_translatable_blocks} · {item.progress}%
                         </span>
                       ) : null}
                     </span>

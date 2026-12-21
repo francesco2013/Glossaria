@@ -245,3 +245,146 @@ test('reading overlay renders determinate OCR progress bar and page counter', as
   assert.match(html, /OCR page 3 of 6/);
   assert.match(html, /Cancel/);
 });
+
+
+test('workspace renders real-time word-weighted progress on both mobile and desktop', async () => {
+  const { Workspace } = await vite.ssrLoadModule('/src/components/Workspace.tsx');
+  const { ToastProvider } = await vite.ssrLoadModule('/src/components/Toasts.tsx');
+  const noop = () => undefined;
+  const originalError = console.error;
+  console.error = (...args) => {
+    if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect')) return;
+    originalError(...args);
+  };
+  const longBody = Array.from({ length: 97 }, (_, idx) => 'parola' + idx).join(' ');
+  let html;
+  try {
+    html = renderToStaticMarkup(
+      React.createElement(
+        ToastProvider,
+        null,
+        React.createElement(Workspace, {
+          doc: {
+            format: 'pdf',
+            filename: 'compendio.pdf',
+            title: 'Compendio Casuale',
+            blocks: [
+              { id: 'b0', type: 'heading', text: 'Titolo breve uno', translatable: true, attrs: {} },
+              { id: 'b1', type: 'paragraph', text: longBody, translatable: true, attrs: {} },
+            ],
+            metadata: {
+              format_label: 'PDF document',
+              page_count: 100,
+              page_count_estimated: false,
+              word_count: 100,
+              char_count: 700,
+              block_count: 2,
+              translatable_block_count: 2,
+              table_count: 0,
+            },
+            warnings: [],
+            detected_language: 'it',
+            default_export: 'pdf',
+          },
+          catalog: {
+            languages: [
+              { code: 'it', name: 'Italian', native: 'Italiano', rtl: false },
+              { code: 'fr', name: 'French', native: 'Français', rtl: false },
+            ],
+            styles: [{ id: 'natural', name: 'Natural', description: 'Fluent prose' }],
+            formats: [],
+            exportFormats: [{ id: 'pdf', label: 'PDF (.pdf)', extension: 'pdf', mime: 'application/pdf' }],
+          },
+          prefs: { sourceLanguage: 'it', targetLanguage: 'fr', style: 'natural' },
+          onPrefsChange: noop,
+          glossaryCount: 0,
+          providers: null,
+          outputBlocks: [
+            { id: 'b0', type: 'heading', text: 'Titre court un', translatable: true, attrs: {}, status: 'done', error: null },
+            { id: 'b1', type: 'paragraph', text: '', translatable: true, attrs: {}, status: 'translating', error: null },
+          ],
+          jobId: 'job-live-1',
+          jobStatus: 'running',
+          jobError: null,
+          outputTargetLanguage: 'fr',
+          progress: {
+            runId: 1,
+            chunkIndex: 2,
+            chunkCount: 10,
+            activeIndices: [1],
+            translatedWords: 45,
+            totalTranslatableWords: 100,
+            progressPercent: 45,
+          },
+          starting: false,
+          retrying: false,
+          cancelling: false,
+          onTranslate: noop,
+          onCancel: noop,
+          onRetryAll: noop,
+          onRetryBlock: noop,
+          onEditText: noop,
+          onEditRows: noop,
+          onOpenProviders: noop,
+          onOpenGlossary: noop,
+          onNewTranslation: noop,
+          onPickFile: noop,
+          onOpenCamera: noop,
+          onOpenPaste: noop,
+        }),
+      ),
+    );
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.match(html, /data-testid="mobile-progress-words">45 \/ 100 words</);
+  assert.match(html, /data-testid="mobile-progress-percent">45%</);
+  assert.match(html, /data-testid="desktop-progress-words">45 \/ 100 words</);
+  assert.match(html, /data-testid="desktop-progress-percent">45%</);
+});
+
+test('computeTranslationPercent handles large docs, 99% running cap, and 0-word fallback', async () => {
+  const { computeTranslationPercent, countWords } = await vite.ssrLoadModule('/src/lib/utils.ts');
+  assert.equal(countWords('Compendio Casuale: édition 2026!'), 4);
+  assert.equal(
+    computeTranslationPercent({
+      translatedWords: 4420,
+      totalWords: 73595,
+      doneBlocks: 12,
+      totalBlocks: 400,
+      status: 'running',
+    }),
+    6,
+  );
+  assert.equal(
+    computeTranslationPercent({
+      translatedWords: 73500,
+      totalWords: 73595,
+      doneBlocks: 399,
+      totalBlocks: 400,
+      status: 'running',
+    }),
+    99,
+  );
+  assert.equal(
+    computeTranslationPercent({
+      translatedWords: 73595,
+      totalWords: 73595,
+      doneBlocks: 400,
+      totalBlocks: 400,
+      status: 'completed',
+    }),
+    100,
+  );
+  assert.equal(
+    computeTranslationPercent({
+      translatedWords: 0,
+      totalWords: 0,
+      doneBlocks: 2,
+      totalBlocks: 4,
+      status: 'running',
+    }),
+    50,
+  );
+});

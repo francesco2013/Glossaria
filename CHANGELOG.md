@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-21
+
+### Added
+- Real-time, word-weighted translation progress across backend and frontend:
+  - Backend now tracks `translated_words`, `total_translatable_words`, and `progress_percent` on translation jobs, SSE events (`job`, `progress`, `chunk_start`, `block`, `block_error`, `chunk_done`, `done`), and multi-document batch queue items.
+  - OpenAI-compatible SSE streaming (`stream: true` with automatic `application/json` fallback) emits throttled mid-chunk `progress` events while tokens generate, excluding reasoning `<think>` blocks, JSON keys, and unit IDs so word counts tick smoothly in real time even on long chapters or local models.
+  - Mobile and desktop progress strips now display live translated word counts alongside accurate word-weighted percentages (e.g. `4,420 / 73,595 words · 6%`) using tabular numerals.
+
+### Changed
+- Translation progress percentages are now weighted by translatable source words instead of raw block counts, excluding skipped/verbatim code blocks so progress reaches 100% cleanly, staying strictly monotonic during active runs, capping at 99% until all blocks finish, and preserving already-translated words without double-counting on retries.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

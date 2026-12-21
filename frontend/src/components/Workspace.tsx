@@ -32,9 +32,11 @@ import type {
   ProvidersState,
 } from '../types';
 import {
+  blockWordCount,
   blocksToPlainText,
   cn,
   computeListMarkers,
+  computeTranslationPercent,
   formatNumber,
   isRtlLanguage,
   languageName,
@@ -51,6 +53,9 @@ export interface JobProgress {
   chunkIndex: number;
   chunkCount: number;
   activeIndices: number[];
+  translatedWords?: number;
+  totalTranslatableWords?: number;
+  progressPercent?: number | null;
 }
 
 interface WorkspaceProps {
@@ -245,7 +250,43 @@ function SingleDocumentWorkspace({
   const totalTranslatable = translatableIndices.length;
   const doneCount = translatableIndices.filter((index) => outputBlocks[index]?.status === 'done').length;
   const allDone = Boolean(jobId) && totalTranslatable > 0 && doneCount === totalTranslatable;
-  const percent = totalTranslatable > 0 ? Math.round((doneCount / totalTranslatable) * 100) : 0;
+  const docTranslatableWords = useMemo(
+    () => translatableIndices.reduce((sum, index) => sum + blockWordCount(doc.blocks[index]), 0),
+    [doc.blocks, translatableIndices],
+  );
+  const completedSourceWords = useMemo(
+    () =>
+      translatableIndices.reduce(
+        (sum, index) =>
+          outputBlocks[index]?.status === 'done' ? sum + blockWordCount(doc.blocks[index]) : sum,
+        0,
+      ),
+    [doc.blocks, outputBlocks, translatableIndices],
+  );
+  const totalTranslatableWords =
+    progress.totalTranslatableWords && progress.totalTranslatableWords > 0
+      ? progress.totalTranslatableWords
+      : docTranslatableWords;
+  const translatedWords =
+    jobStatus === 'completed'
+      ? totalTranslatableWords
+      : running
+        ? Math.min(
+            totalTranslatableWords,
+            Math.max(completedSourceWords, progress.translatedWords ?? 0),
+          )
+        : Math.min(totalTranslatableWords, completedSourceWords);
+  const percent = computeTranslationPercent({
+    translatedWords,
+    totalWords: totalTranslatableWords,
+    doneBlocks: doneCount,
+    totalBlocks: totalTranslatable,
+    status: jobStatus,
+  });
+  const wordProgressLabel =
+    totalTranslatableWords > 0
+      ? `${formatNumber(translatedWords)} / ${formatNumber(totalTranslatableWords)} words`
+      : `${doneCount} / ${totalTranslatable} blocks`;
   const targetStarted = Boolean(jobId) || jobStatus !== 'idle';
   const targetWords = useMemo(() => countTargetWords(outputBlocks), [outputBlocks]);
 
@@ -629,7 +670,10 @@ function SingleDocumentWorkspace({
 
       {/* Mobile compact progress strip */}
       {jobId && statusMeta && !reading ? (
-        <div className="shrink-0 border-b border-border/60 bg-panel/25 px-3 py-1 md:hidden">
+        <div
+          className="shrink-0 border-b border-border/60 bg-panel/25 px-3 py-1.5 md:hidden"
+          data-testid="mobile-translation-progress"
+        >
           <div className="flex items-center gap-2">
             <span className="shrink-0" aria-hidden="true">
               {statusMeta.icon}
@@ -639,8 +683,12 @@ function SingleDocumentWorkspace({
                 <span className="truncate text-[10.5px] font-medium text-ink" aria-live="polite">
                   {statusMeta.label}
                 </span>
-                <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-faint">
-                  {jobStatus === 'completed' ? '100%' : `${percent}%`}
+                <span className="shrink-0 font-mono text-[10px] tabular-nums text-faint">
+                  <span data-testid="mobile-progress-words">{wordProgressLabel}</span>
+                  <span className="mx-1 text-faint/60">·</span>
+                  <span className="font-medium text-ink" data-testid="mobile-progress-percent">
+                    {jobStatus === 'completed' ? '100%' : `${percent}%`}
+                  </span>
                 </span>
               </div>
               <div className="relative mt-1 h-1 overflow-hidden rounded-full bg-panel3">
@@ -685,7 +733,20 @@ function SingleDocumentWorkspace({
                     </span>
                   ) : null}
                 </span>
-                <span className="font-mono text-[10px] tabular-nums text-faint">{statusMeta.meta}</span>
+                <span
+                  className="font-mono text-[10px] tabular-nums text-faint"
+                  data-testid="desktop-progress-meta"
+                >
+                  <span className="font-medium text-ink/90" data-testid="desktop-progress-words">
+                    {wordProgressLabel}
+                  </span>
+                  <span className="mx-1 text-faint/60">·</span>
+                  <span className="font-medium text-ink" data-testid="desktop-progress-percent">
+                    {jobStatus === 'completed' ? '100%' : `${percent}%`}
+                  </span>
+                  <span className="mx-1.5 text-faint/60">·</span>
+                  <span>{statusMeta.meta}</span>
+                </span>
               </div>
               <div className="relative h-1.5 overflow-hidden rounded-full bg-panel3">
                 <div

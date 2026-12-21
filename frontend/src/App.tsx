@@ -65,7 +65,43 @@ import type { SetupAction } from './components/SetupWizard';
 import { useToast } from './components/Toasts';
 import { ConfirmDialog } from './components/ui';
 
-const EMPTY_PROGRESS: JobProgress = { runId: 0, chunkIndex: 0, chunkCount: 0, activeIndices: [] };
+const EMPTY_PROGRESS: JobProgress = {
+  runId: 0,
+  chunkIndex: 0,
+  chunkCount: 0,
+  activeIndices: [],
+  translatedWords: 0,
+  totalTranslatableWords: 0,
+  progressPercent: null,
+};
+
+function mergeWordProgress(previous: JobProgress, event: JobEvent, monotonic = true): Partial<JobProgress> {
+  const totalWords =
+    typeof event.total_translatable_words === 'number'
+      ? event.total_translatable_words
+      : previous.totalTranslatableWords ?? 0;
+  const incomingWords =
+    typeof event.translated_words === 'number' ? event.translated_words : undefined;
+  const translatedWords =
+    incomingWords === undefined
+      ? previous.translatedWords ?? 0
+      : monotonic
+        ? Math.max(previous.translatedWords ?? 0, incomingWords)
+        : incomingWords;
+  const incomingPct =
+    typeof event.progress_percent === 'number' ? event.progress_percent : undefined;
+  const progressPercent =
+    incomingPct === undefined
+      ? previous.progressPercent ?? null
+      : monotonic && previous.progressPercent !== null && previous.progressPercent !== undefined
+        ? Math.max(previous.progressPercent, incomingPct)
+        : incomingPct;
+  return {
+    translatedWords: totalWords > 0 ? Math.min(totalWords, translatedWords) : translatedWords,
+    totalTranslatableWords: totalWords,
+    progressPercent,
+  };
+}
 const JOB_STATUSES: JobStatus[] = ['idle', 'running', 'completed', 'partial', 'cancelled', 'error'];
 
 interface JobEvent {
@@ -83,6 +119,9 @@ interface JobEvent {
   status?: string;
   translated_blocks?: number;
   total_translatable_blocks?: number;
+  translated_words?: number;
+  total_translatable_words?: number;
+  progress_percent?: number;
 }
 
 interface BatchEvent {
@@ -684,6 +723,17 @@ export default function App() {
             chunkIndex: 0,
             chunkCount: typeof event.total_chunks === 'number' ? event.total_chunks : previous.chunkCount,
             activeIndices: [],
+            ...mergeWordProgress(previous, event, false),
+          }));
+          break;
+        }
+        case 'progress': {
+          setProgress((previous) => ({
+            ...previous,
+            chunkIndex:
+              typeof event.chunk_index === 'number' ? event.chunk_index + 1 : previous.chunkIndex,
+            chunkCount: typeof event.chunk_count === 'number' ? event.chunk_count : previous.chunkCount,
+            ...mergeWordProgress(previous, event, true),
           }));
           break;
         }
@@ -698,6 +748,7 @@ export default function App() {
               typeof event.chunk_index === 'number' ? event.chunk_index + 1 : previous.chunkIndex,
             chunkCount: typeof event.chunk_count === 'number' ? event.chunk_count : previous.chunkCount,
             activeIndices: indices,
+            ...mergeWordProgress(previous, event, true),
           }));
           setBlocks((previous) =>
             previous.map((block, index) =>
@@ -720,6 +771,7 @@ export default function App() {
           setProgress((previous) => ({
             ...previous,
             activeIndices: previous.activeIndices.filter((item) => item !== index),
+            ...mergeWordProgress(previous, event, true),
           }));
           break;
         }
@@ -739,6 +791,7 @@ export default function App() {
           setProgress((previous) => ({
             ...previous,
             activeIndices: previous.activeIndices.filter((item) => !indexSet.has(item)),
+            ...mergeWordProgress(previous, event, true),
           }));
           break;
         }
@@ -748,6 +801,7 @@ export default function App() {
             chunkIndex:
               typeof event.chunk_index === 'number' ? event.chunk_index + 1 : previous.chunkIndex,
             activeIndices: [],
+            ...mergeWordProgress(previous, event, true),
           }));
           break;
         }
@@ -785,6 +839,7 @@ export default function App() {
             chunkIndex:
               typeof event.chunk_count === 'number' ? event.chunk_count : previous.chunkIndex,
             activeIndices: [],
+            ...mergeWordProgress(previous, event, false),
           }));
           void refreshHistory();
           if (nextStatus === 'completed') {
@@ -1255,6 +1310,9 @@ export default function App() {
         chunkIndex: 0,
         chunkCount: summary.chunk_count || 0,
         activeIndices: [],
+        translatedWords: summary.translated_words ?? 0,
+        totalTranslatableWords: summary.total_translatable_words ?? 0,
+        progressPercent: summary.progress_percent ?? 0,
       });
       lastSeqRef.current = 0;
       reconnectAttemptsRef.current = 0;
@@ -1466,6 +1524,9 @@ export default function App() {
           chunkIndex: 0,
           chunkCount: summary.chunk_count || 0,
           activeIndices: [],
+          translatedWords: summary.translated_words ?? 0,
+          totalTranslatableWords: summary.total_translatable_words ?? 0,
+          progressPercent: summary.progress_percent ?? null,
         });
         lastSeqRef.current = 0;
         reconnectAttemptsRef.current = 0;

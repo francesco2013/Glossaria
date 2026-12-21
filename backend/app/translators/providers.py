@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import urlparse
 
 import httpx
@@ -896,6 +896,214 @@ def _message_content(payload: Any) -> str | None:
         return None
 
 
+def _delta_content(choice: Any) -> str:
+    if not isinstance(choice, dict):
+        return ""
+    delta = choice.get("delta")
+    if not isinstance(delta, dict):
+        return ""
+    content = delta.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "".join(parts)
+    return ""
+
+
+def _parse_chat_json_payload(
+    data: Any,
+    *,
+    effective: EffectiveProvider,
+    allow_incomplete: bool,
+) -> str:
+    provider = effective.preset
+    if isinstance(data, dict) and data.get("error"):
+        error_value = data["error"]
+        if isinstance(error_value, dict):
+            message = str(error_value.get("message") or error_value.get("type") or "Unknown provider error")
+        else:
+            message = str(error_value)
+        raise ProviderError(f"{provider.name} returned an error: {_clean_error_body(message, effective.api_key)}")
+    content = _message_content(data)
+    if content is None:
+        if allow_incomplete:
+            return ""
+        raise ProviderError(
+            f"{provider.name} returned no message content. Try a different model or check the provider status."
+        )
+    try:
+        finish_reason = data["choices"][0].get("finish_reason")
+    except Exception:
+        finish_reason = None
+    if finish_reason == "length":
+        if allow_incomplete:
+            return content
+        raise ProviderCapacityError(
+            f"{provider.name} cut the response off because it hit the model's output limit. "
+            "Reduce the chunk size in settings or choose a model with a larger output window.",
+            retryable=True,
+        )
+    return content
+
+
+async def _stream_chat_with_retries(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    effective: EffectiveProvider,
+    headers: dict[str, str],
+    json_body: dict[str, Any],
+    attempts: int,
+    request_timeout: float | None,
+    allow_incomplete: bool,
+    on_delta: Callable[[str], Awaitable[None]],
+) -> str:
+    provider = effective.preset
+    api_key = effective.api_key
+    last_error: ProviderError | None = None
+    for attempt in range(attempts):
+        received_any = False
+        try:
+            async def _run_once() -> tuple[str | None, ProviderError | None, float | None]:
+                nonlocal received_any
+                async with client.stream("POST", url, headers=headers, json=json_body) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        error = _error_from_response(provider, response, api_key)
+                        if not error.retryable:
+                            raise error
+                        delay: float | None = None
+                        retry_after = response.headers.get("retry-after")
+                        if response.status_code == 429 or retry_after:
+                            if retry_after:
+                                try:
+                                    delay = float(retry_after)
+                                except ValueError:
+                                    try:
+                                        due = parsedate_to_datetime(retry_after)
+                                        if due.tzinfo is None:
+                                            due = due.replace(tzinfo=timezone.utc)
+                                        delay = (due - datetime.now(timezone.utc)).total_seconds()
+                                    except (TypeError, ValueError, OverflowError):
+                                        pass
+                            if delay is None or not math.isfinite(delay):
+                                delay = 1.0 * (2**attempt)
+                            delay = min(60.0, max(0.0, delay))
+                        return None, error, delay
+
+                    content_type = (response.headers.get("content-type") or "").lower()
+                    if "text/event-stream" not in content_type:
+                        await response.aread()
+                        try:
+                            data = response.json()
+                        except Exception as exc:
+                            raise ProviderError(
+                                f"{provider.name} returned a response that was not valid JSON. Check the base URL; "
+                                "it must point to an OpenAI-compatible API."
+                            ) from exc
+                        return (
+                            _parse_chat_json_payload(
+                                data, effective=effective, allow_incomplete=allow_incomplete
+                            ),
+                            None,
+                            None,
+                        )
+
+                    parts: list[str] = []
+                    finish_reason: str | None = None
+                    async for raw_line in response.aiter_lines():
+                        line = raw_line.strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload_text = line[5:].strip()
+                        if not payload_text:
+                            continue
+                        if payload_text == "[DONE]":
+                            break
+                        try:
+                            event = json.loads(payload_text)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(event, dict) and event.get("error"):
+                            error_value = event["error"]
+                            if isinstance(error_value, dict):
+                                message = str(
+                                    error_value.get("message")
+                                    or error_value.get("type")
+                                    or "Unknown provider error"
+                                )
+                            else:
+                                message = str(error_value)
+                            raise ProviderError(
+                                f"{provider.name} returned an error: {_clean_error_body(message, api_key)}"
+                            )
+                        choices = event.get("choices") if isinstance(event, dict) else None
+                        if isinstance(choices, list) and choices:
+                            choice = choices[0]
+                            piece = _delta_content(choice)
+                            if piece:
+                                received_any = True
+                                parts.append(piece)
+                                await on_delta(piece)
+                            if isinstance(choice, dict) and choice.get("finish_reason"):
+                                finish_reason = str(choice["finish_reason"])
+                    content = "".join(parts)
+                    if not content and not received_any:
+                        if allow_incomplete:
+                            return "", None, None
+                        raise ProviderError(
+                            f"{provider.name} returned no message content. Try a different model or check the provider status."
+                        )
+                    if finish_reason == "length":
+                        if allow_incomplete:
+                            return content, None, None
+                        raise ProviderCapacityError(
+                            f"{provider.name} cut the response off because it hit the model's output limit. "
+                            "Reduce the chunk size in settings or choose a model with a larger output window.",
+                            retryable=True,
+                        )
+                    return content, None, None
+
+            if request_timeout is not None:
+                result, retry_err, retry_delay = await asyncio.wait_for(_run_once(), timeout=request_timeout)
+            else:
+                result, retry_err, retry_delay = await _run_once()
+            if result is not None:
+                return result
+            assert retry_err is not None
+            last_error = retry_err
+            if attempt + 1 < attempts:
+                await asyncio.sleep(retry_delay if retry_delay is not None else min(8.0, 1.0 * (2**attempt)))
+                continue
+        except ProviderError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except httpx.TimeoutException as exc:
+            last_error = _request_error(provider, url, exc)
+            if received_any or attempt + 1 >= attempts:
+                raise last_error from exc
+            await asyncio.sleep(min(8.0, 1.0 * (2**attempt)))
+        except asyncio.TimeoutError as exc:
+            last_error = _request_error(provider, url, httpx.ReadTimeout("request timed out"))
+            if received_any or attempt + 1 >= attempts:
+                raise last_error from exc
+            await asyncio.sleep(min(8.0, 1.0 * (2**attempt)))
+        except httpx.RequestError as exc:
+            last_error = _request_error(provider, url, exc)
+            if received_any or attempt + 1 >= attempts:
+                raise last_error from exc
+            await asyncio.sleep(min(8.0, 1.0 * (2**attempt)))
+    assert last_error is not None
+    raise last_error
+
+
 async def chat_completion(
     effective: EffectiveProvider,
     messages: list[dict[str, str]],
@@ -905,6 +1113,7 @@ async def chat_completion(
     attempts: int = 3,
     client: httpx.AsyncClient | None = None,
     allow_incomplete: bool = False,
+    on_delta: Callable[[str], Awaitable[None]] | None = None,
 ) -> str:
     """Call an OpenAI-compatible /chat/completions endpoint and return assistant text."""
     provider = effective.preset
@@ -918,10 +1127,13 @@ async def chat_completion(
         )
     url = f"{effective.base_url.rstrip('/')}/chat/completions"
     headers = _headers(provider, effective.api_key)
+    use_stream = on_delta is not None
+    if use_stream:
+        headers["Accept"] = "text/event-stream, application/json"
     payload: dict[str, Any] = {
         "model": effective.model,
         "messages": messages,
-        "stream": False,
+        "stream": use_stream,
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
@@ -930,6 +1142,18 @@ async def chat_completion(
     try:
         try:
             request_timeout = _read_timeout(provider, timeout, effective.env) if provider.cold_start else None
+            if use_stream and on_delta is not None:
+                return await _stream_chat_with_retries(
+                    http_client,
+                    url,
+                    effective=effective,
+                    headers=headers,
+                    json_body=payload,
+                    attempts=attempts,
+                    request_timeout=request_timeout,
+                    allow_incomplete=allow_incomplete,
+                    on_delta=on_delta,
+                )
             response = await _request_with_retries(
                 http_client,
                 "POST",
@@ -960,33 +1184,7 @@ async def chat_completion(
             f"{provider.name} returned a response that was not valid JSON. Check the base URL; "
             "it must point to an OpenAI-compatible API."
         ) from exc
-    if isinstance(data, dict) and data.get("error"):
-        error_value = data["error"]
-        if isinstance(error_value, dict):
-            message = str(error_value.get("message") or error_value.get("type") or "Unknown provider error")
-        else:
-            message = str(error_value)
-        raise ProviderError(f"{provider.name} returned an error: {_clean_error_body(message, effective.api_key)}")
-    content = _message_content(data)
-    if content is None:
-        if allow_incomplete:
-            return ""
-        raise ProviderError(
-            f"{provider.name} returned no message content. Try a different model or check the provider status."
-        )
-    try:
-        finish_reason = data["choices"][0].get("finish_reason")
-    except Exception:
-        finish_reason = None
-    if finish_reason == "length":
-        if allow_incomplete:
-            return content
-        raise ProviderCapacityError(
-            f"{provider.name} cut the response off because it hit the model's output limit. "
-            "Reduce the chunk size in settings or choose a model with a larger output window.",
-            retryable=True,
-        )
-    return content
+    return _parse_chat_json_payload(data, effective=effective, allow_incomplete=allow_incomplete)
 
 
 async def test_connection(

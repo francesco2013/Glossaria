@@ -174,6 +174,8 @@ export interface BatchItemSummary {
   history_id?: string | null;
   translated_blocks: number;
   total_translatable_blocks: number;
+  translated_words?: number;
+  total_translatable_words?: number;
   total_blocks: number;
   chunk_count: number;
   progress: number;
@@ -196,6 +198,8 @@ export interface BatchSummary {
   pending_documents: number;
   translated_blocks: number;
   total_translatable_blocks: number;
+  translated_words?: number;
+  total_translatable_words?: number;
   provider: string;
   model?: string | null;
   target_language: string;
@@ -212,6 +216,9 @@ export interface JobSummary {
   run_id: number;
   translated_blocks: number;
   total_translatable_blocks: number;
+  translated_words?: number;
+  total_translatable_words?: number;
+  progress_percent?: number;
   total_blocks: number;
   chunk_count: number;
   provider: string;

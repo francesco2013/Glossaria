@@ -490,6 +490,9 @@ def create_app(
                     "type": "done", "job_id": job.id, "status": job.status,
                     "error": job.error, "translated_blocks": job.done_count(),
                     "total_translatable_blocks": len(job.translatable_indices),
+                    "translated_words": job.translated_words(),
+                    "total_translatable_words": job.total_translatable_words,
+                    "progress_percent": job.progress_percent(),
                     "block_updates": [
                         {"block_index": index, "block": block.model_dump(mode="json")}
                         for index, block in enumerate(job.output_blocks)

@@ -44,6 +44,7 @@ Most translation tools see a page and return a wall of text. Glossaria reads the
 - **Mobile camera capture** — take a photo from the home screen or workspace toolbar. On HTTPS/localhost Glossaria opens a live camera with shutter, preview, retake, and front/rear switching; on plain HTTP it falls back to the device's native camera input.
 - **Fast local OCR** — scanned PDF pages, images, and camera captures go through a tuned, multi-worker RapidOCR + ONNX Runtime pool (parallel per-page OCR, direct pixmap-to-array rendering, margin trimming, and native-text page skipping). Optional Tesseract support is available for wider script coverage.
 - **Structure kept by design** — code blocks stay verbatim and are skipped by translation; tables, lists, quote blocks, and subtitle timestamps are reassembled in the output.
+- **Real-time word-weighted progress** — both desktop and mobile progress bars stream live translated word counts and monotonic word-weighted percentages as chunks generate, rather than jumping by raw block counts.
 
 ### Bring your own engine
 

@@ -300,3 +300,44 @@ export function truncateMiddle(value: string, head = 8, tail = 6): string {
   if (value.length <= head + tail + 1) return value;
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }
+
+const WORD_RE = /[\w\u00C0-\uFFFF]+/g;
+
+export function countWords(text: string | null | undefined): number {
+  if (!text) return 0;
+  const matches = text.match(WORD_RE);
+  return matches ? matches.length : 0;
+}
+
+export function blockWordCount(block: Block | OutputBlock): number {
+  if (block.type === 'table') {
+    const text = (block.rows || []).map((row) => row.join('\t')).join('\n');
+    return countWords(text);
+  }
+  return countWords(block.text || '');
+}
+
+export function computeTranslationPercent(params: {
+  translatedWords: number;
+  totalWords: number;
+  doneBlocks: number;
+  totalBlocks: number;
+  status: string;
+}): number {
+  const { translatedWords, totalWords, doneBlocks, totalBlocks, status } = params;
+  if (status === 'completed') return 100;
+  if (totalBlocks <= 0) {
+    return status === 'completed' || status === 'partial' || status === 'cancelled' || status === 'error'
+      ? 100
+      : 0;
+  }
+  if (doneBlocks >= totalBlocks) return 100;
+  const raw =
+    totalWords > 0
+      ? Math.round((Math.max(0, Math.min(translatedWords, totalWords)) / totalWords) * 100)
+      : Math.round((Math.max(0, Math.min(doneBlocks, totalBlocks)) / totalBlocks) * 100);
+  if (status === 'running' || status === 'translating') {
+    return Math.max(0, Math.min(99, raw));
+  }
+  return Math.max(0, Math.min(100, raw));
+}
