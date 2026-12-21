@@ -283,3 +283,15 @@ export interface ToastInput {
   title: string;
   description?: string;
 }
+
+export type ParseProgressStage = 'uploading' | 'reading' | 'ocr' | 'finalizing' | 'done';
+
+export interface ParseProgress {
+  stage: ParseProgressStage;
+  percent: number;
+  detail: string;
+  currentPage?: number | null;
+  totalPages?: number | null;
+  ocrCompleted?: number | null;
+  ocrTotal?: number | null;
+}

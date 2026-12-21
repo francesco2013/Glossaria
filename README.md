@@ -42,7 +42,7 @@ Most translation tools see a page and return a wall of text. Glossaria reads the
 
 - **17 input formats** — PDF with OCR fallback, DOCX, ODT, PPTX, XLSX/CSV, Markdown, HTML, EPUB, RTF, SRT/VTT subtitles, JSON/YAML/PO localization files, and images.
 - **Mobile camera capture** — take a photo from the home screen or workspace toolbar. On HTTPS/localhost Glossaria opens a live camera with shutter, preview, retake, and front/rear switching; on plain HTTP it falls back to the device's native camera input.
-- **Local OCR** — scanned PDF pages, images, and camera captures go through bundled RapidOCR + ONNX Runtime models. Optional Tesseract support is available for wider script coverage.
+- **Fast local OCR** — scanned PDF pages, images, and camera captures go through a tuned, multi-worker RapidOCR + ONNX Runtime pool (parallel per-page OCR, direct pixmap-to-array rendering, margin trimming, and native-text page skipping). Optional Tesseract support is available for wider script coverage.
 - **Structure kept by design** — code blocks stay verbatim and are skipped by translation; tables, lists, quote blocks, and subtitle timestamps are reassembled in the output.
 
 ### Bring your own engine
@@ -91,7 +91,7 @@ For a systemd unit, use `Environment=` lines with the same names, for example `E
 - **Complete batch results** — when the queue finishes, a compact summary bar lists every document and its status. Read the combined translation in order with document headings and jump navigation, or open any single document on its own. Export one document or the whole batch.
 - **Resilient translation recovery** — smarter chunking, retries, and partial-block recovery reduce untranslated blocks with slow local models or rate-limited providers, and queue state survives a page refresh or SSE reconnect.
 - **Comfortable mobile reading** — on narrow screens the document title, a compact language/tone/glossary settings toggle, and a compact **New** button replace the desktop control stack. Parsing notices and queue details collapse into a single-line summary pill instead of stacked cards, reader tabs and copy/export actions stay at hand with 44px touch targets, and the Original/Translation text gets most of the viewport.
-- **Unmistakable intake progress** — uploading a file or photo shows a centered loading card with a spinner and progress bar, a large current step such as **Reading document…**, **Running OCR on image…**, or **Preparing translation…**, plus the received filename and size.
+- **Real-time intake & OCR progress** — uploading a file or photo shows a centered loading card with real upload percentage, live per-page PDF/OCR progress (e.g. **OCR page 3 of 6**), a determinate progress bar driven by SSE with automatic polling fallback, and a **Cancel** action.
 - **Synchronized split-pane editing** — hover a block to highlight its counterpart, scroll the panes together, and click any translated block to refine it inline. Edits auto-save. Copy single blocks or the whole document.
 - **Format-preserving export** — the original uploaded file is retained per translation job and rebuilt in place. DOCX keeps page setup, styles, inline run formatting, tables, headers/footers, footnotes, text boxes, and images; EPUB keeps its package, CSS, fonts, images, inline markup, navigation, and NCX; PDF keeps pages, images, vector graphics, and backgrounds while replacing text in its original boxes with embedded Unicode fonts; TXT/Markdown and other formats keep their own layout and structure.
 

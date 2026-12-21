@@ -13,4 +13,4 @@ from app.telemetry import disable_onnxruntime_telemetry  # noqa: E402
 
 disable_onnxruntime_telemetry()
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"

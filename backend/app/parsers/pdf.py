@@ -3,13 +3,39 @@
 from __future__ import annotations
 
 import io
+import os
 import re
 import statistics
 from typing import Any
 
 from app.models import Block
-from app.parsers.base import ParserError, RawParse, register_parser
-from app.parsers.ocr import OCRUnavailableError, ocr_image_paragraphs
+from app.parsers.base import (
+    ParseCancelledError,
+    ParserError,
+    RawParse,
+    current_parse_cancel_event,
+    is_parse_cancelled,
+    register_parser,
+    report_parse_progress,
+)
+from app.parsers.ocr import (
+    OCRUnavailableError,
+    ocr_image_paragraphs,
+    ocr_images_paragraphs_parallel,
+)
+
+_DEFAULT_OCR_IMAGE_PARAGRAPHS = ocr_image_paragraphs
+
+
+def _pdf_ocr_dpi() -> int:
+    raw = (os.environ.get("GLOSSARIA_PDF_OCR_DPI") or "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            return max(96, min(300, value))
+        except ValueError:
+            pass
+    return 150
 
 _BULLET_LINE_RE = re.compile(r"^\s*(?:[-*•●▪◦‣–—])\s+(.+)$")
 _ORDERED_LINE_RE = re.compile(r"^\s*(\d{1,3})[.)]\s+(.+)$")
@@ -474,31 +500,41 @@ def _page_blocks(page: Any, page_no: int) -> list[Block]:
     return out
 
 
-def _ocr_page(page: Any, page_no: int, warnings: list[str]) -> list[Block]:
-    try:
-        images = page.get_images(full=True)
-    except Exception:
-        images = []
-    if not images:
-        warnings.append(f"Page {page_no} has no extractable text.")
-        return []
-    try:
-        from PIL import Image
+def _pixmap_to_rgb_array(pixmap: Any) -> Any:
+    """Convert a PyMuPDF RGB pixmap directly to a numpy array without PNG encode/decode."""
+    import numpy as np
 
-        pixmap = page.get_pixmap(dpi=200, alpha=False)
-        image = Image.open(io.BytesIO(pixmap.tobytes("png")))
-        image.load()
-        paragraphs = ocr_image_paragraphs(image)
-    except OCRUnavailableError as exc:
-        warnings.append(
-            f"Page {page_no} appears to be scanned, but OCR is unavailable: {exc}"
-        )
+    return (
+        np.frombuffer(pixmap.samples, dtype=np.uint8)
+        .reshape(pixmap.height, pixmap.width, pixmap.n)
+        .copy()
+    )
+
+
+def _pixmap_to_pil(pixmap: Any) -> Any:
+    """Convert a PyMuPDF RGB pixmap directly to a PIL Image without PNG encode/decode."""
+    from PIL import Image
+
+    mode = "RGB" if pixmap.n == 3 else "L" if pixmap.n == 1 else "RGBA"
+    return Image.frombytes(mode, (pixmap.width, pixmap.height), pixmap.samples)
+
+
+def _ocr_paragraphs_to_blocks(
+    page_no: int,
+    paragraphs: list[str],
+    error: Exception | None,
+    warnings: list[str],
+) -> list[Block]:
+    if error is not None:
+        if isinstance(error, OCRUnavailableError):
+            warnings.append(
+                f"Page {page_no} appears to be scanned, but OCR is unavailable: {error}"
+            )
+        else:
+            warnings.append(f"OCR could not be completed for page {page_no}: {error}")
         return []
-    except Exception as exc:
-        warnings.append(f"OCR could not be completed for page {page_no}: {exc}")
-        return []
-    paragraphs = [p for p in paragraphs if p and p.strip()]
-    if not paragraphs:
+    cleaned = [p for p in paragraphs if p and p.strip()]
+    if not cleaned:
         warnings.append(f"No text could be recognized on scanned page {page_no}.")
         return []
     warnings.append(
@@ -512,8 +548,25 @@ def _ocr_page(page: Any, page_no: int, warnings: list[str]) -> list[Block]:
             translatable=True,
             attrs={"page": page_no, "ocr": True},
         )
-        for paragraph in paragraphs
+        for paragraph in cleaned
     ]
+
+
+def _ocr_page(page: Any, page_no: int, warnings: list[str]) -> list[Block]:
+    try:
+        images = page.get_images(full=True)
+    except Exception:
+        images = []
+    if not images:
+        warnings.append(f"Page {page_no} has no extractable text.")
+        return []
+    try:
+        pixmap = page.get_pixmap(dpi=_pdf_ocr_dpi(), alpha=False)
+        image = _pixmap_to_pil(pixmap) if ocr_image_paragraphs is not _DEFAULT_OCR_IMAGE_PARAGRAPHS else _pixmap_to_rgb_array(pixmap)
+        paragraphs = ocr_image_paragraphs(image)
+        return _ocr_paragraphs_to_blocks(page_no, paragraphs, None, warnings)
+    except Exception as exc:
+        return _ocr_paragraphs_to_blocks(page_no, [], exc, warnings)
 
 
 @register_parser("pdf")
@@ -534,43 +587,145 @@ def parse_pdf(data: bytes, filename: str | None) -> RawParse:
         page_count = int(document.page_count)
         if page_count == 0:
             raise ParserError("The PDF has no pages.")
-        blocks: list[Block] = []
-        warnings: list[str] = []
-        ocr_pages: list[int] = []
+
+        report_parse_progress(
+            stage="reading",
+            percent=5,
+            current_page=0,
+            total_pages=page_count,
+            detail=f"Inspecting {page_count} PDF page{'s' if page_count != 1 else ''}…",
+        )
+
+        # Pass 1: inspect pages, extract native text immediately, and render scanned pages for OCR.
+        page_blocks_map: dict[int, list[Block]] = {}
+        page_warnings_map: dict[int, list[str]] = {}
+        ocr_queue: list[tuple[int, Any]] = []
+        ocr_fallback_text: dict[int, tuple[str, Any]] = {}
+        dpi = _pdf_ocr_dpi()
+        use_custom_ocr = ocr_image_paragraphs is not _DEFAULT_OCR_IMAGE_PARAGRAPHS
+
         for index in range(page_count):
+            if is_parse_cancelled():
+                raise ParseCancelledError("Document parsing was cancelled.")
             page_no = index + 1
+            page_warnings: list[str] = []
+            page_warnings_map[page_no] = page_warnings
             try:
                 page = document.load_page(index)
                 raw_text = page.get_text("text") or ""
             except Exception as exc:
-                warnings.append(f"Page {page_no} could not be read: {exc}")
+                page_warnings.append(f"Page {page_no} could not be read: {exc}")
                 continue
+
             compact = re.sub(r"\s+", "", raw_text)
             if len(compact) < 15:
-                # Page has little or no extractable text. If it contains images,
-                # treat it as a scanned page and try OCR; otherwise keep any short text.
                 try:
                     has_images = bool(page.get_images(full=True))
                 except Exception:
                     has_images = False
                 if has_images:
-                    ocr_blocks = _ocr_page(page, page_no, warnings)
-                    if ocr_blocks:
-                        blocks.extend(ocr_blocks)
-                        ocr_pages.append(page_no)
-                        continue
-                elif not raw_text.strip():
-                    warnings.append(f"Page {page_no} has no extractable text.")
-                if raw_text.strip():
                     try:
-                        blocks.extend(_page_blocks(page, page_no))
+                        pixmap = page.get_pixmap(dpi=dpi, alpha=False)
+                        img = _pixmap_to_pil(pixmap) if use_custom_ocr else _pixmap_to_rgb_array(pixmap)
+                        ocr_queue.append((page_no, img))
+                        if raw_text.strip():
+                            ocr_fallback_text[page_no] = (raw_text, page)
                     except Exception as exc:
-                        warnings.append(f"Page {page_no} could not be read: {exc}")
-                continue
-            try:
-                blocks.extend(_page_blocks(page, page_no))
-            except Exception as exc:
-                warnings.append(f"Page {page_no} could not be fully parsed: {exc}")
+                        page_warnings.append(f"OCR could not be completed for page {page_no}: {exc}")
+                elif not raw_text.strip():
+                    page_warnings.append(f"Page {page_no} has no extractable text.")
+                elif raw_text.strip():
+                    try:
+                        page_blocks_map[page_no] = _page_blocks(page, page_no)
+                    except Exception as exc:
+                        page_warnings.append(f"Page {page_no} could not be read: {exc}")
+            else:
+                try:
+                    page_blocks_map[page_no] = _page_blocks(page, page_no)
+                except Exception as exc:
+                    page_warnings.append(f"Page {page_no} could not be fully parsed: {exc}")
+
+            inspect_pct = 5 + round(10 * page_no / page_count)
+            report_parse_progress(
+                stage="reading",
+                percent=inspect_pct,
+                current_page=page_no,
+                total_pages=page_count,
+                detail=f"Inspecting page {page_no} of {page_count}…",
+            )
+
+        # Pass 2: run OCR in parallel across scanned pages with per-page progress callbacks.
+        ocr_pages: list[int] = []
+        ocr_total = len(ocr_queue)
+        if ocr_total > 0:
+            report_parse_progress(
+                stage="ocr",
+                percent=15,
+                current_page=0,
+                total_pages=page_count,
+                ocr_completed=0,
+                ocr_total=ocr_total,
+                detail=f"Running OCR on {ocr_total} scanned page{'s' if ocr_total != 1 else ''}…",
+            )
+
+            def _on_ocr_page_done(_page_no: int, completed: int, total: int) -> None:
+                pct = 15 + round(80 * completed / max(1, total))
+                report_parse_progress(
+                    stage="ocr",
+                    percent=pct,
+                    current_page=completed,
+                    total_pages=page_count,
+                    ocr_completed=completed,
+                    ocr_total=total,
+                    detail=f"OCR completed for {completed} of {total} scanned page{'s' if total != 1 else ''}…",
+                )
+
+            if use_custom_ocr:
+                ocr_results: dict[int, tuple[list[str], Exception | None]] = {}
+                for done_idx, (page_no, img) in enumerate(ocr_queue, start=1):
+                    if is_parse_cancelled():
+                        raise ParseCancelledError("Document parsing was cancelled.")
+                    try:
+                        ocr_results[page_no] = (ocr_image_paragraphs(img), None)
+                    except Exception as exc:
+                        ocr_results[page_no] = ([], exc)
+                    _on_ocr_page_done(page_no, done_idx, ocr_total)
+            else:
+                ocr_results = ocr_images_paragraphs_parallel(
+                    ocr_queue,
+                    on_page_done=_on_ocr_page_done,
+                    cancel_event=current_parse_cancel_event(),
+                )
+
+            for page_no, _img in ocr_queue:
+                paragraphs, err = ocr_results.get(page_no, ([], None))
+                page_warnings = page_warnings_map[page_no]
+                ocr_blocks = _ocr_paragraphs_to_blocks(page_no, paragraphs, err, page_warnings)
+                if ocr_blocks:
+                    page_blocks_map[page_no] = ocr_blocks
+                    ocr_pages.append(page_no)
+                elif page_no in ocr_fallback_text:
+                    _, fallback_page = ocr_fallback_text[page_no]
+                    try:
+                        page_blocks_map[page_no] = _page_blocks(fallback_page, page_no)
+                    except Exception as exc:
+                        page_warnings.append(f"Page {page_no} could not be read: {exc}")
+        else:
+            report_parse_progress(
+                stage="reading",
+                percent=92,
+                current_page=page_count,
+                total_pages=page_count,
+                detail=f"Extracted text from {page_count} page{'s' if page_count != 1 else ''}…",
+            )
+
+        # Assemble in deterministic page order.
+        blocks: list[Block] = []
+        warnings: list[str] = []
+        for page_no in range(1, page_count + 1):
+            blocks.extend(page_blocks_map.get(page_no, []))
+            warnings.extend(page_warnings_map.get(page_no, []))
+
         if not blocks:
             details = " ".join(warning for warning in warnings[:4] if warning)
             message = "No readable text could be extracted from this PDF."
@@ -581,7 +736,7 @@ def parse_pdf(data: bytes, filename: str | None) -> RawParse:
             blocks=blocks,
             warnings=warnings,
             page_count=page_count,
-            source_data={"page_count": page_count, "ocr_pages": ocr_pages},
+            source_data={"page_count": page_count, "ocr_pages": sorted(ocr_pages)},
         )
     finally:
         try:

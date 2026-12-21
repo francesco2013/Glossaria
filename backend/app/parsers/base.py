@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 import re
+import contextvars
+import threading
 from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Any, Callable
@@ -19,6 +21,62 @@ class ParserError(Exception):
 
 class UnsupportedFormatError(ParserError):
     """Raised when no parser is registered for a file extension."""
+
+
+class ParseCancelledError(ParserError):
+    """Raised when a document parse job is cancelled by the user."""
+
+
+ParseProgressCallback = Callable[[dict[str, Any]], None]
+
+_PARSE_PROGRESS_CB: contextvars.ContextVar[ParseProgressCallback | None] = contextvars.ContextVar(
+    "glossaria_parse_progress_cb", default=None
+)
+_PARSE_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "glossaria_parse_cancel_event", default=None
+)
+
+
+def report_parse_progress(
+    *,
+    stage: str,
+    percent: int,
+    detail: str,
+    current_page: int | None = None,
+    total_pages: int | None = None,
+    ocr_completed: int | None = None,
+    ocr_total: int | None = None,
+) -> None:
+    """Emit a progress update for the active parse operation, if a listener is attached."""
+    cb = _PARSE_PROGRESS_CB.get()
+    if cb is None:
+        return
+    payload: dict[str, Any] = {
+        "stage": stage,
+        "percent": max(0, min(100, int(percent))),
+        "detail": detail,
+    }
+    if current_page is not None:
+        payload["current_page"] = int(current_page)
+    if total_pages is not None:
+        payload["total_pages"] = int(total_pages)
+    if ocr_completed is not None:
+        payload["ocr_completed"] = int(ocr_completed)
+    if ocr_total is not None:
+        payload["ocr_total"] = int(ocr_total)
+    try:
+        cb(payload)
+    except Exception:
+        pass
+
+
+def current_parse_cancel_event() -> threading.Event | None:
+    return _PARSE_CANCEL_EVENT.get()
+
+
+def is_parse_cancelled() -> bool:
+    event = _PARSE_CANCEL_EVENT.get()
+    return bool(event is not None and event.is_set())
 
 
 @dataclass
@@ -177,7 +235,13 @@ def finalize_document(
     )
 
 
-def parse_bytes(data: bytes, filename: str) -> ParsedDocument:
+def parse_bytes(
+    data: bytes,
+    filename: str,
+    *,
+    progress_cb: ParseProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> ParsedDocument:
     """Parse an uploaded file, choosing the parser from its extension."""
     if not data:
         raise ParserError("The uploaded file is empty.")
@@ -188,7 +252,13 @@ def parse_bytes(data: bytes, filename: str) -> ParsedDocument:
         raise UnsupportedFormatError(
             f"Unsupported file type {ext}. Supported extensions: {supported}."
         )
-    return parse_with_format(data, fmt, filename=filename)
+    return parse_with_format(
+        data,
+        fmt,
+        filename=filename,
+        progress_cb=progress_cb,
+        cancel_event=cancel_event,
+    )
 
 
 def parse_with_format(
@@ -197,18 +267,35 @@ def parse_with_format(
     *,
     filename: str | None = None,
     title: str | None = None,
+    progress_cb: ParseProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ParsedDocument:
     spec = get_parser(format_key)
     if not spec:
         raise UnsupportedFormatError(f"No parser is registered for '{format_key}'.")
+    cb_token = _PARSE_PROGRESS_CB.set(progress_cb) if progress_cb is not None else None
+    cancel_token = _PARSE_CANCEL_EVENT.set(cancel_event) if cancel_event is not None else None
     try:
-        raw = spec.func(data, filename)
-    except ParserError:
-        raise
-    except Exception as exc:  # convert unexpected library errors into clear messages
         label = FORMAT_LABELS.get(format_key, format_key.upper())
-        raise ParserError(f"Could not read the {label} file: {exc}") from exc
-    return finalize_document(raw, format_key=format_key, filename=filename, title=title)
+        if format_key == "image":
+            report_parse_progress(stage="ocr", percent=15, detail="Running OCR on image…")
+        else:
+            report_parse_progress(stage="reading", percent=5, detail=f"Reading {label} document…")
+        try:
+            raw = spec.func(data, filename)
+        except ParserError:
+            raise
+        except Exception as exc:  # convert unexpected library errors into clear messages
+            raise ParserError(f"Could not read the {label} file: {exc}") from exc
+        if is_parse_cancelled():
+            raise ParseCancelledError("Document parsing was cancelled.")
+        report_parse_progress(stage="finalizing", percent=96, detail="Finalizing document structure…")
+        return finalize_document(raw, format_key=format_key, filename=filename, title=title)
+    finally:
+        if cb_token is not None:
+            _PARSE_PROGRESS_CB.reset(cb_token)
+        if cancel_token is not None:
+            _PARSE_CANCEL_EVENT.reset(cancel_token)
 
 
 def parse_pasted_text(text: str, format_hint: str | None = None) -> ParsedDocument:

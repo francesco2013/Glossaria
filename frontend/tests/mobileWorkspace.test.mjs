@@ -217,3 +217,31 @@ test('workspace renders the mobile header, reader tabs, and collapsed controls',
   assert.doesNotMatch(html, /data-testid="mobile-settings-panel"/);
   assert.match(html, /class="hidden h-11[^"]*md:flex/);
 });
+
+test('reading overlay renders determinate OCR progress bar and page counter', async () => {
+  const { ReadingOverlay } = await vite.ssrLoadModule('/src/components/ReadingOverlay.tsx');
+  const html = renderToStaticMarkup(
+    React.createElement(ReadingOverlay, {
+      filename: 'scanned_report.pdf',
+      size: 460 * 1024,
+      kind: 'pdf',
+      progress: {
+        stage: 'ocr',
+        percent: 55,
+        detail: 'OCR completed for 3 of 6 scanned pages…',
+        currentPage: 3,
+        totalPages: 6,
+        ocrCompleted: 3,
+        ocrTotal: 6,
+      },
+      onCancel: () => undefined,
+    }),
+  );
+  assert.match(html, /role="progressbar"/);
+  assert.match(html, /aria-valuenow="55"/);
+  assert.match(html, /55%/);
+  assert.match(html, /OCR scanning/);
+  assert.match(html, /Scanning PDF pages…/);
+  assert.match(html, /OCR page 3 of 6/);
+  assert.match(html, /Cancel/);
+});

@@ -9,6 +9,8 @@ import type {
   Language,
   ModelListResponse,
   OutputBlock,
+  ParseProgress,
+  ParseProgressStage,
   ParsedDocument,
   Prefs,
   ProvidersState,
@@ -160,6 +162,214 @@ export const api = {
     return requestJson<ParsedDocument>('api/parse', { method: 'POST', body: form });
   },
 
+  async parseFileWithProgress(
+    file: File,
+    onProgress?: (progress: ParseProgress) => void,
+    signal?: AbortSignal,
+  ): Promise<ParsedDocument> {
+    let lastPercent = 0;
+    const emit = (next: ParseProgress) => {
+      const clamped = Math.max(lastPercent, Math.min(100, Math.round(next.percent)));
+      lastPercent = clamped;
+      onProgress?.({ ...next, percent: clamped });
+    };
+
+    emit({
+      stage: 'uploading',
+      percent: 1,
+      detail: 'Uploading document to local server…',
+    });
+
+    interface ParseJobSnapshot {
+      job_id: string;
+      status: string;
+      stage?: string;
+      percent?: number;
+      current_page?: number | null;
+      total_pages?: number | null;
+      ocr_completed?: number | null;
+      ocr_total?: number | null;
+      detail?: string;
+      document?: ParsedDocument;
+      error?: string | null;
+      status_code?: number | null;
+    }
+
+    // Step 1: Upload with XHR for real upload byte progress (0 -> 15%).
+    const created = await new Promise<ParseJobSnapshot>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Document parsing was cancelled.', 'AbortError'));
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      const form = new FormData();
+      form.append('file', file);
+
+      const onAbort = () => {
+        xhr.abort();
+        reject(new DOMException('Document parsing was cancelled.', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      xhr.upload.onprogress = (event) => {
+        if (!event.lengthComputable || event.total <= 0) return;
+        const pct = Math.min(15, Math.max(1, Math.round((event.loaded / event.total) * 15)));
+        emit({
+          stage: 'uploading',
+          percent: pct,
+          detail: pct >= 15 ? 'Upload complete. Starting local parser…' : 'Uploading document to local server…',
+        });
+      };
+
+      xhr.onerror = () => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(new ApiError('Could not reach the Glossaria backend. Is the server running?', 0));
+      };
+      xhr.onload = () => {
+        signal?.removeEventListener('abort', onAbort);
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = xhr.responseText ? (JSON.parse(xhr.responseText) as Record<string, unknown>) : {};
+        } catch {
+          parsed = {};
+        }
+        if (xhr.status < 200 || xhr.status >= 300) {
+          const detail =
+            typeof parsed.detail === 'string' && parsed.detail
+              ? parsed.detail
+              : `Request failed (${xhr.status})`;
+          reject(new ApiError(detail, xhr.status));
+          return;
+        }
+        resolve(parsed as unknown as ParseJobSnapshot);
+      };
+
+      xhr.open('POST', 'api/parse/jobs');
+      xhr.send(form);
+    });
+
+    const jobId = created.job_id;
+    const toStage = (raw?: string): ParseProgressStage => {
+      if (raw === 'ocr' || raw === 'finalizing' || raw === 'done' || raw === 'uploading') return raw;
+      return 'reading';
+    };
+    const emitFromSnapshot = (snap: ParseJobSnapshot) => {
+      const backendPct = typeof snap.percent === 'number' ? snap.percent : 0;
+      const mapped = snap.status === 'done' ? 100 : Math.min(99, Math.round(15 + backendPct * 0.85));
+      emit({
+        stage: toStage(snap.stage),
+        percent: mapped,
+        detail: snap.detail || 'Processing document locally…',
+        currentPage: snap.current_page ?? null,
+        totalPages: snap.total_pages ?? null,
+        ocrCompleted: snap.ocr_completed ?? null,
+        ocrTotal: snap.ocr_total ?? null,
+      });
+    };
+
+    emitFromSnapshot(created);
+
+    // Step 2: Stream live progress via SSE + reliable polling fallback (handles mobile Safari / proxy buffering).
+    return new Promise<ParsedDocument>((resolve, reject) => {
+      let settled = false;
+      let es: EventSource | null = null;
+      let pollTimer: number | null = null;
+      let lastEventAt = Date.now();
+
+      const cleanup = () => {
+        if (es) {
+          es.close();
+          es = null;
+        }
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
+
+      const finishDoc = (doc: ParsedDocument, snap: ParseJobSnapshot) => {
+        if (settled) return;
+        settled = true;
+        emitFromSnapshot({ ...snap, status: 'done', stage: 'done', percent: 100 });
+        cleanup();
+        resolve(doc);
+      };
+
+      const finishErr = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      const handleSnapshot = (snap: ParseJobSnapshot) => {
+        lastEventAt = Date.now();
+        if (snap.status === 'done' && snap.document) {
+          finishDoc(snap.document, snap);
+          return;
+        }
+        if (snap.status === 'cancelled') {
+          finishErr(new DOMException(snap.error || 'Document parsing was cancelled.', 'AbortError'));
+          return;
+        }
+        if (snap.status === 'error') {
+          finishErr(new ApiError(snap.error || 'Could not parse that file.', snap.status_code || 422));
+          return;
+        }
+        emitFromSnapshot(snap);
+      };
+
+      const onAbort = () => {
+        void fetch(`api/parse/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }).catch(() => undefined);
+        finishErr(new DOMException('Document parsing was cancelled.', 'AbortError'));
+      };
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const pollOnce = async () => {
+        if (settled) return;
+        try {
+          const snap = await requestJson<ParseJobSnapshot>(`api/parse/jobs/${encodeURIComponent(jobId)}`);
+          handleSnapshot(snap);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 404) {
+            finishErr(err);
+          }
+        }
+      };
+
+      if (typeof EventSource !== 'undefined') {
+        es = new EventSource(parseJobEventsUrl(jobId));
+        es.onmessage = (event) => {
+          try {
+            const snap = JSON.parse(event.data) as ParseJobSnapshot;
+            handleSnapshot(snap);
+          } catch {
+            // ignore malformed frame
+          }
+        };
+        es.onerror = () => {
+          // Keep polling fallback active; close broken EventSource to avoid tight reconnect loops.
+          if (es) {
+            es.close();
+            es = null;
+          }
+          void pollOnce();
+        };
+      }
+
+      pollTimer = window.setInterval(() => {
+        if (!es || Date.now() - lastEventAt >= 900) {
+          void pollOnce();
+        }
+      }, 450);
+    });
+  },
+
   async parseText(text: string, formatHint: 'auto' | 'txt' | 'md' = 'auto'): Promise<ParsedDocument> {
     const form = new FormData();
     form.append('text', text);
@@ -309,3 +519,7 @@ export const PREF_DEFAULTS: Prefs = {
   targetLanguage: 'es',
   style: 'natural',
 };
+
+export function parseJobEventsUrl(jobId: string): string {
+  return `api/parse/jobs/${encodeURIComponent(jobId)}/events`;
+}

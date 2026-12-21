@@ -1032,3 +1032,41 @@ def test_restart_reconciles_queue_when_last_chunk_was_already_saved(api_client: 
     queue = history.get_batch(batch_id)
     assert queue["status"] == "completed"
     assert queue["documents"][0]["state"] == "completed"
+
+
+def test_async_parse_job_reports_progress_and_returns_document(api_client):
+    import time
+
+    resp = api_client.post(
+        "/api/parse/jobs",
+        files={"file": ("notes.txt", b"Hello async parse job.\n\nSecond paragraph.", "text/plain")},
+    )
+    assert resp.status_code == 200
+    created = resp.json()
+    job_id = created["job_id"]
+    assert created["status"] in {"running", "done"}
+
+    # Poll until done
+    snapshot = created
+    for _ in range(50):
+        poll = api_client.get(f"/api/parse/jobs/{job_id}")
+        assert poll.status_code == 200
+        snapshot = poll.json()
+        if snapshot["status"] != "running":
+            break
+        time.sleep(0.02)
+
+    assert snapshot["status"] == "done"
+    assert snapshot["percent"] == 100
+    assert snapshot["document"]["filename"] == "notes.txt"
+    assert snapshot["document"]["metadata"]["word_count"] >= 5
+
+    # SSE endpoint replays terminal snapshot cleanly
+    with api_client.stream("GET", f"/api/parse/jobs/{job_id}/events") as stream:
+        assert stream.status_code == 200
+        assert stream.headers.get("x-accel-buffering") == "no"
+        body = "".join(stream.iter_text())
+    assert '"status": "done"' in body
+
+    # Unknown job returns 404
+    assert api_client.get("/api/parse/jobs/nonexistent-job").status_code == 404

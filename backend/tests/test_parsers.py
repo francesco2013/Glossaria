@@ -739,3 +739,61 @@ def test_image_parser_surfaces_ocr_errors(monkeypatch):
         parse_bytes(_png_bytes(), "scan.png")
     with pytest.raises(ParserError):
         parse_bytes(b"not an image", "scan.png")
+
+
+def test_pdf_parallel_ocr_preserves_page_order_and_reports_progress(monkeypatch):
+    import pymupdf as fitz
+    from app.parsers import pdf as pdf_mod
+
+    # Build a 4-page mixed PDF: page 1 native text, pages 2-4 scanned image-only.
+    document = fitz.open()
+    p1 = document.new_page()
+    p1.insert_text((72, 84), "Native text page with enough characters to skip OCR.", fontsize=14, fontname="helv")
+    for idx in range(3):
+        p = document.new_page()
+        p.insert_image(fitz.Rect(50, 50, 550, 350), stream=_png_bytes(text=f"scan-{idx}"))
+    data = document.tobytes()
+    document.close()
+
+    def fake_parallel(pages, *, on_page_done=None, cancel_event=None):
+        # Complete pages out of order to verify deterministic page assembly.
+        out = {}
+        reversed_pages = list(reversed(pages))
+        total = len(reversed_pages)
+        for done, (page_no, _img) in enumerate(reversed_pages, start=1):
+            out[page_no] = ([f"OCR text from page {page_no}."], None)
+            if on_page_done is not None:
+                on_page_done(page_no, done, total)
+        return out
+
+    monkeypatch.setattr("app.parsers.pdf.ocr_image_paragraphs", pdf_mod._DEFAULT_OCR_IMAGE_PARAGRAPHS)
+    monkeypatch.setattr("app.parsers.pdf.ocr_images_paragraphs_parallel", fake_parallel)
+
+    events = []
+    doc = parse_bytes(data, "mixed.pdf", progress_cb=events.append)
+
+    assert doc.metadata.page_count == 4
+    assert doc.source_data["ocr_pages"] == [2, 3, 4]
+    page_numbers = [block.attrs.get("page") for block in doc.blocks]
+    assert page_numbers == [1, 2, 3, 4]
+    assert doc.blocks[1].text == "OCR text from page 2."
+    assert doc.blocks[2].text == "OCR text from page 3."
+    assert doc.blocks[3].text == "OCR text from page 4."
+
+    ocr_events = [e for e in events if e.get("stage") == "ocr"]
+    assert len(ocr_events) == 4  # initial 0/3 + 3 per-page completions
+    assert [e.get("ocr_completed") for e in ocr_events] == [0, 1, 2, 3]
+    percents = [e["percent"] for e in events]
+    assert percents == sorted(percents)
+
+
+def test_crop_whitespace_array_trims_margins():
+    import numpy as np
+    from app.parsers.ocr import _crop_whitespace_array
+
+    canvas = np.full((600, 400, 3), 255, dtype=np.uint8)
+    canvas[200:300, 120:260] = 20  # dark text region in center
+    cropped, off_x, off_y = _crop_whitespace_array(canvas)
+    assert cropped.shape[0] < canvas.shape[0]
+    assert cropped.shape[1] < canvas.shape[1]
+    assert off_x > 0 and off_y > 0

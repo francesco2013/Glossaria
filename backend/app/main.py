@@ -54,6 +54,7 @@ from app.services.jobs import (
     JobNotFoundError,
     StagedUpload,
 )
+from app.services.parse_jobs import ParseJobManager
 from app.services.sources import SourceStore
 from app.translators.providers import (
     PRESETS,
@@ -95,6 +96,7 @@ def create_app(
     history = history_store or HistoryStore(get_database_path())
     providers = provider_store or ProviderStore(get_config_path())
     sources = SourceStore(Path(history.path).resolve().parent / "sources")
+    parse_jobs = ParseJobManager(sources)
     manager = JobManager(history, providers, sources)
     batches = BatchManager(history, providers, sources, manager)
 
@@ -302,6 +304,60 @@ def create_app(
                 status_code=500,
                 detail=f"The document could not be parsed because of an unexpected error ({type(exc).__name__}).",
             ) from exc
+
+
+    @application.post("/api/parse/jobs")
+    async def create_parse_job(
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        filename = _sanitize_upload_name(file.filename)
+        data = await _read_upload(file)
+        await file.close()
+        if not data:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+        job = parse_jobs.create_job(data, filename or "upload")
+        return job.snapshot(include_document=False)
+
+    @application.get("/api/parse/jobs/{job_id}")
+    async def get_parse_job(job_id: str) -> dict[str, Any]:
+        job = parse_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Parse job not found.")
+        return job.snapshot(include_document=True)
+
+    @application.post("/api/parse/jobs/{job_id}/cancel")
+    async def cancel_parse_job(job_id: str) -> dict[str, Any]:
+        job = parse_jobs.cancel(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Parse job not found.")
+        return job.snapshot(include_document=False)
+
+    @application.get("/api/parse/jobs/{job_id}/events")
+    async def parse_job_events(job_id: str, request: Request):
+        job = parse_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Parse job not found.")
+
+        async def event_generator():
+            try:
+                async for chunk in job.stream_events():
+                    if await request.is_disconnected():
+                        break
+                    yield chunk
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("SSE stream failed for parse job %s", job_id)
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     # ------------------------------------------------------------------
     # Providers / API keys

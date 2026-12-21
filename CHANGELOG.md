@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
+### Added
+- Asynchronous parse job endpoints (`POST /api/parse/jobs`, `GET /api/parse/jobs/{job_id}`, `GET /api/parse/jobs/{job_id}/events`, `POST /api/parse/jobs/{job_id}/cancel`) streaming real-time, monotonic document and per-page OCR progress over SSE (`X-Accel-Buffering: no`) with polling support and clean cancellation.
+- Determinate upload and OCR progress bar in `ReadingOverlay` showing live percentage, active stage (`Uploading`, `Local processing`, `OCR scanning`, `Finalizing`), per-page counters (e.g. `OCR page 3 of 6`), and a **Cancel** button.
+
+### Changed
+- Substantially accelerated scanned PDF OCR (~4.8x faster on 4-core CPUs) by pooling tuned RapidOCR/ONNX Runtime workers across CPU cores (`intra_op_num_threads=1` per worker, CPU memory arena enabled, `Det.limit_type="max"` at `736` px, `Rec.rec_batch_num=16`, orientation classifier skipped by default), rendering scanned pages at 150 DPI directly into NumPy arrays without PNG encode/decode overhead, trimming large white margins, and preserving deterministic page order.
+- Frontend single-file uploads now track real upload bytes via `XMLHttpRequest` (`0–15%`) and live backend parsing/OCR progress (`15–100%`) via SSE with automatic polling fallback for mobile browsers and buffered reverse proxies.
+
+
 ## [1.3.1] - 2026-12-20
 
 ### Removed

@@ -1,6 +1,7 @@
 """Parser registry. Importing this package registers every built-in parser."""
 
 from app.parsers.base import (  # noqa: F401
+    ParseCancelledError,
     ParserError,
     RawParse,
     UnsupportedFormatError,
@@ -19,6 +20,7 @@ from app.parsers.base import (  # noqa: F401
 from app.parsers import ebook, html_docs, images, office, pdf, structured, subtitles, tabular, text  # noqa: E402,F401
 
 __all__ = [
+    "ParseCancelledError",
     "ParserError",
     "RawParse",
     "UnsupportedFormatError",

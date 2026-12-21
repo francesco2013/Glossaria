@@ -15,6 +15,7 @@ import type {
   HistoryRecord,
   JobStatus,
   OutputBlock,
+  ParseProgress,
   ParsedDocument,
   Prefs,
   ProvidersState,
@@ -107,6 +108,7 @@ interface ReadingFileState {
   name: string;
   size: number;
   kind: ReadingKind;
+  progress?: ParseProgress | null;
 }
 
 function fileReadingKind(file: File): ReadingKind {
@@ -236,6 +238,7 @@ export default function App() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const viewRevisionRef = useRef(0);
   const parsingRef = useRef(false);
+  const parseAbortRef = useRef<AbortController | null>(null);
   const pasteBusyRef = useRef(false);
   const sampleBusyRef = useRef(false);
   const restoredJobRef = useRef(false);
@@ -927,18 +930,40 @@ export default function App() {
     [applyDoc, clearBatchState, closeStream, setBlocks, setJob],
   );
 
+  const handleCancelReading = useCallback(() => {
+    parseAbortRef.current?.abort();
+  }, []);
+
   const handleSingleFile = useCallback(
     async (file: File) => {
       if (parsingRef.current) return;
       parsingRef.current = true;
+      const controller = new AbortController();
+      parseAbortRef.current = controller;
       const revision = viewRevisionRef.current;
+      const fileKind = fileReadingKind(file);
+      const fileName = file.name || 'Uploaded document';
       setReadingFile({
-        name: file.name || 'Uploaded document',
+        name: fileName,
         size: file.size,
-        kind: fileReadingKind(file),
+        kind: fileKind,
+        progress: {
+          stage: 'uploading',
+          percent: 1,
+          detail: 'Uploading document to local server…',
+        },
       });
       try {
-        const nextDocument = await api.parseFile(file);
+        const nextDocument = await api.parseFileWithProgress(
+          file,
+          (nextProgress) => {
+            if (viewRevisionRef.current !== revision) return;
+            setReadingFile((prev) =>
+              prev ? { ...prev, progress: nextProgress } : prev,
+            );
+          },
+          controller.signal,
+        );
         if (viewRevisionRef.current !== revision) return;
         installDocument(nextDocument);
         const detected = nextDocument.detected_language
@@ -954,12 +979,22 @@ export default function App() {
           }`,
         });
       } catch (error) {
-        toast({
-          kind: 'error',
-          title: 'Could not parse that file',
-          description: errorMessage(error),
-        });
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          toast({
+            kind: 'info',
+            title: 'Document loading cancelled',
+          });
+        } else {
+          toast({
+            kind: 'error',
+            title: 'Could not parse that file',
+            description: errorMessage(error),
+          });
+        }
       } finally {
+        if (parseAbortRef.current === controller) {
+          parseAbortRef.current = null;
+        }
         parsingRef.current = false;
         setReadingFile(null);
       }
@@ -1949,6 +1984,8 @@ export default function App() {
               filename={readingFile.name}
               size={readingFile.size}
               kind={readingFile.kind}
+              progress={readingFile.progress}
+              onCancel={handleCancelReading}
             />
           ) : batchStarting && pendingFiles.length > 0 ? (
             <ReadingOverlay
